@@ -1,0 +1,53 @@
+{
+  "host": "0.0.0.0",
+  "port": 8090,
+  "defaultTimeoutMs": 30000,
+  "maxLogEntries": 500,
+  "maxBodyPreviewBytes": 16384,
+  "routes": [
+    {
+      "id": "local-echo",
+      "name": "Local Echo Demo (Offline)",
+      "pathPrefix": "/local-echo",
+      "targetUrl": "http://127.0.0.1:8090/__proxy/api/echo",
+      "stripPrefix": true,
+      "enableCors": true,
+      "enabled": true,
+      "insecureSsl": false,
+      "followRedirects": false,
+      "timeoutMs": 10000,
+      "requestHeaders": {},
+      "responseHeaders": {
+        "X-Demo-Route": "local-echo"
+      }
+    },
+    {
+      "id": "local-api",
+      "name": "Local Backend API (Port 3000)",
+      "pathPrefix": "/api",
+      "targetUrl": "http://localhost:3000",
+      "stripPrefix": true,
+      "enableCors": true,
+      "enabled": true,
+      "insecureSsl": false,
+      "followRedirects": false,
+      "timeoutMs": 30000,
+      "requestHeaders": {},
+      "responseHeaders": {}
+    },
+    {
+      "id": "demo-jsonplaceholder",
+      "name": "JSONPlaceholder Public API",
+      "pathPrefix": "/demo",
+      "targetUrl": "https://jsonplaceholder.typicode.com",
+      "stripPrefix": true,
+      "enableCors": true,
+      "enabled": true,
+      "insecureSsl": false,
+      "followRedirects": false,
+      "timeoutMs": 15000,
+      "requestHeaders": {},
+      "responseHeaders": {}
+    }
+  ]
+}

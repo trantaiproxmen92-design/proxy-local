@@ -1,0 +1,10 @@
+out/
+dist/
+*.class
+*.log
+config/*.tmp
+config/proxy-profiles.json
+config/system-proxy-backup.json
+.idea/
+*.iml
+.vscode/

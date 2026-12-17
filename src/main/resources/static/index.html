@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Java Web Proxy Local — Multi-Port Anti-Leak Dashboard</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M4 7h11l-3-3m3 3-3 3"/>
+            <path d="M20 17H9l3-3m-3 3 3 3"/>
+            <circle cx="19" cy="7" r="2"/>
+            <circle cx="5" cy="17" r="2"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Java Web Proxy Local</h1>
+          <div class="brand-sub">
+            <span id="proxyOriginText" class="mono">http://localhost:8090</span>
+            <button id="btnCopyOrigin" class="btn-link" title="Copy địa chỉ Dashboard">Copy</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-stats">
+        <div id="topProxyBadge" class="sse-badge sse-off">
+          <span class="dot"></span>
+          <span id="topProxyBadgeText">Proxy: TẮT (0 đang chạy)</span>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">Tổng</span>
+          <strong id="statTotal">0</strong>
+        </div>
+        <div class="stat-pill stat-ok">
+          <span class="stat-label">2xx/3xx</span>
+          <strong id="statSuccess">0</strong>
+        </div>
+        <div class="stat-pill stat-err">
+          <span class="stat-label">4xx/5xx</span>
+          <strong id="statError">0</strong>
+        </div>
+        <div class="stat-pill">
+          <span class="stat-label">TB Latency</span>
+          <strong id="statLatency">0 ms</strong>
+        </div>
+        <div id="sseStatus" class="sse-badge sse-connecting" title="Trạng thái kết nối SSE realtime">
+          <span class="dot"></span>
+          <span id="sseStatusText">Đang kết nối...</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs" role="tablist">
+      <button class="tab active" data-tab="switcher" role="tab" aria-selected="true">
+        One-Click Proxy &amp; Anti-Leak <span id="badgeProxyState" class="badge">0 ON</span>
+      </button>
+      <button class="tab" data-tab="traffic" role="tab" aria-selected="false">
+        Traffic Realtime <span id="badgeLogs" class="badge">0</span>
+      </button>
+      <button class="tab" data-tab="routes" role="tab" aria-selected="false">
+        Reverse Proxy Routes <span id="badgeRoutes" class="badge">0</span>
+      </button>
+      <button class="tab" data-tab="tester" role="tab" aria-selected="false">
+        Thử gọi Proxy
+      </button>
+      <button class="tab" data-tab="settings" role="tab" aria-selected="false">
+        Cài đặt &amp; JSON
+      </button>
+    </nav>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      <!-- TAB 1: ONE-CLICK PROXY & ANTI-LEAK (PROFILES ON TOP!) -->
+      <section id="tab-switcher" class="tab-panel active">
+        <!-- 1. SAVED PROXY PROFILES (TOP SECTION) -->
+        <div class="section-bar" style="margin-top: 0;">
+          <div>
+            <h2>Danh sách Proxy Profiles đã lưu</h2>
+            <p class="muted">Mỗi Proxy dùng 1 <strong>Port Browser</strong> riêng để mở trình duyệt độc lập (<code>out/browser-profiles/port-&lt;port&gt;</code> — không chung cookie/dữ liệu với port khác). Bấm <strong>Bật 1-Click</strong> để kết nối ngầm &amp; mở trình duyệt.</p>
+          </div>
+          <div class="btn-row">
+            <button id="btnStopAllProxies" class="btn btn-danger-outline hidden">Tắt tất cả</button>
+            <button id="btnAddProfile" class="btn btn-primary">+ Thêm Proxy Profile</button>
+          </div>
+        </div>
+
+        <div id="bridgeErrorBanner" class="alert-error hidden" style="margin-bottom: 14px;"></div>
+
+        <div id="profilesGrid" class="routes-grid" style="margin-bottom: 18px;"></div>
+
+        <!-- 2. QUICK-PASTE 1-CLICK CONNECT BAR -->
+        <div class="card panel-pad" style="margin-bottom: 14px;">
+          <div class="section-head" style="margin-bottom: 8px;">
+            <h2>Kết nối nhanh bằng chuỗi Proxy (One-Click)</h2>
+            <span class="muted">Hỗ trợ <code>host:port:user:pass</code>, <code>http://user:pass@host:port</code>, <code>socks5://user:pass@host:port</code></span>
+          </div>
+          <div class="quick-connect-row">
+            <input id="quickProxyStr" type="text" class="input mono" placeholder="host:port:username:password (vd: 198.51.100.10:8080:user:pass)">
+            <select id="quickProxyProto" class="select" style="width: 145px;">
+              <option value="AUTO">AUTO (HTTP/SOCKS5)</option>
+              <option value="HTTP">HTTP / HTTPS</option>
+              <option value="SOCKS5">SOCKS5</option>
+            </select>
+            <input id="quickLocalPort" type="number" class="input mono" style="width: 120px;" min="1024" max="65535" placeholder="Port: 9090" title="Port riêng cho trình duyệt mới (không chung dữ liệu với port cũ)">
+            <input id="quickProxyName" type="text" class="input" style="max-width: 180px;" placeholder="Tên gợi nhớ (tuỳ chọn)">
+            <button id="btnQuickTest" class="btn btn-secondary">Test GeoIP</button>
+            <button id="btnQuickActivate" class="btn btn-primary">Kết nối ngay (1-Click)</button>
+          </div>
+          <div id="quickTestResult" class="quick-test-result hidden mono"></div>
+        </div>
+
+        <!-- 3. SHARED ANTI-LEAK PROTECTION SETTINGS -->
+        <div class="card panel-pad">
+          <div class="section-head">
+            <h2>Cấu hình Chống rò rỉ &amp; Khôi phục (Áp dụng cho mọi trình duyệt Proxy)</h2>
+            <span class="chip chip-on">Tự động qua CDP Native</span>
+          </div>
+
+          <div class="settings-split" style="margin-top: 12px;">
+            <div class="form-stack">
+              <div class="form-group">
+                <label for="selWebrtcMode">Khoá chống rò rỉ WebRTC 2 lớp</label>
+                <select id="selWebrtcMode" class="select">
+                  <option value="hard_block">Lớp 1 (disable_non_proxied_udp) + Lớp 2 Chặn triệt để Hard Block (Khuyên dùng)</option>
+                  <option value="relay_filter">Lớp 1 (disable_non_proxied_udp) + Lớp 2 Lọc ICE Candidate (chỉ giữ relay)</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label for="inputSysBypass">Danh sách Bypass mạng nội bộ (phân cách bằng <code>;</code>)</label>
+                <div class="row" style="display:flex; gap:8px;">
+                  <input id="inputSysBypass" type="text" class="input mono" style="flex:1;" value="localhost;127.0.0.1;::1;<local>">
+                  <button id="btnSaveBypass" type="button" class="btn btn-sm btn-secondary">Lưu Bypass</button>
+                </div>
+              </div>
+              <div class="ext-install-note">
+                <strong>Cách tách dữ liệu nhiều Proxy:</strong> Mỗi Proxy Profile được gán một <strong>Port Browser</strong> khác nhau (ví dụ <code>9088</code>, <code>9089</code>, <code>9090</code>...). Mỗi port chạy một bridge riêng, cổng CDP riêng và thư mục profile riêng (<code>out/browser-profiles/port-&lt;port&gt;</code>) nên bạn có thể bật nhiều cửa sổ trình duyệt cùng lúc mà không trùng cookie hay đăng nhập!
+              </div>
+            </div>
+
+            <div class="checkbox-grid" style="grid-template-columns: 1fr;">
+              <label class="checkbox-item">
+                <input id="optAutoLaunchBrowser" type="checkbox" checked>
+                <span><strong>Tự mở &amp; hiện cửa sổ trình duyệt theo Port Proxy</strong> (Brave/Chrome/Edge — tắt QUIC, đủ bảo vệ)</span>
+              </label>
+              <label class="checkbox-item">
+                <input id="optKillSwitch" type="checkbox" checked>
+                <span><strong>Kill-Switch Fail-Closed</strong> — Chặn hẳn kết nối nếu proxy die, tuyệt đối không rò IP Việt Nam</span>
+              </label>
+              <label class="checkbox-item">
+                <input id="optSpoofTz" type="checkbox" checked>
+                <span>Tự động khớp <strong>Múi giờ (Timezone)</strong> theo IP từng Proxy</span>
+              </label>
+              <label class="checkbox-item">
+                <input id="optSpoofLang" type="checkbox" checked>
+                <span>Tự động khớp <strong>Ngôn ngữ (navigator.language + Accept-Language)</strong></span>
+              </label>
+              <label class="checkbox-item">
+                <input id="optSpoofGps" type="checkbox" checked>
+                <span>Tự động khớp <strong>Tọa độ GPS</strong> thành phố của IP từng Proxy</span>
+              </label>
+              <label class="checkbox-item">
+                <input id="optAutoReload" type="checkbox" checked>
+                <span>Tự reload tab sau khi Bật / Tắt Proxy (khôi phục ngay lập tức)</span>
+              </label>
+              <label class="checkbox-item">
+                <input id="optSyncSysProxy" type="checkbox">
+                <span class="muted">(Tùy chọn) Đồng bộ thêm Windows System Proxy toàn máy — mặc định TẮT</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: TRAFFIC REALTIME -->
+      <section id="tab-traffic" class="tab-panel">
+        <div class="toolbar">
+          <input id="filterSearch" type="search" class="input search-input" placeholder="Tìm theo path, target URL, route, lỗi...">
+          <select id="filterMethod" class="select">
+            <option value="">Tất cả Method</option>
+            <option value="CONNECT">CONNECT</option>
+            <option value="GET">GET</option>
+            <option value="POST">POST</option>
+            <option value="PUT">PUT</option>
+            <option value="PATCH">PATCH</option>
+            <option value="DELETE">DELETE</option>
+            <option value="OPTIONS">OPTIONS</option>
+            <option value="HEAD">HEAD</option>
+          </select>
+          <select id="filterStatus" class="select">
+            <option value="">Tất cả Status</option>
+            <option value="2xx">2xx Thành công</option>
+            <option value="3xx">3xx Redirect</option>
+            <option value="4xx">4xx Client Error</option>
+            <option value="5xx">5xx Server Error</option>
+          </select>
+          <select id="filterRoute" class="select">
+            <option value="">Tất cả Routes / Bridge</option>
+          </select>
+          <div class="toolbar-spacer"></div>
+          <button id="btnPauseLogs" class="btn btn-secondary">Tạm dừng</button>
+          <button id="btnClearLogs" class="btn btn-danger-outline">Xóa Log</button>
+        </div>
+
+        <div class="traffic-layout">
+          <div class="traffic-list-wrap card">
+            <table class="traffic-table">
+              <thead>
+                <tr>
+                  <th style="width: 82px;">Thời gian</th>
+                  <th style="width: 88px;">Method</th>
+                  <th style="width: 72px;">Status</th>
+                  <th style="width: 155px;">Route / Bridge</th>
+                  <th>Path / Host</th>
+                  <th style="width: 78px; text-align:right;">Latency</th>
+                  <th style="width: 78px; text-align:right;">Size</th>
+                </tr>
+              </thead>
+              <tbody id="trafficBody">
+                <tr class="empty-row">
+                  <td colspan="7">
+                    Chưa có request nào đi qua Proxy. Hãy bật One-Click Proxy hoặc thử gọi Reverse Proxy để xem log realtime!
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <aside id="inspectorPanel" class="inspector card">
+            <div id="inspectorEmpty" class="inspector-empty">
+              <p>Chọn một dòng log bên trái để xem chi tiết Request / Response Headers &amp; Body.</p>
+            </div>
+            <div id="inspectorContent" class="inspector-content hidden">
+              <div class="inspector-header">
+                <div class="inspector-title">
+                  <span id="inspMethod" class="method-badge">GET</span>
+                  <span id="inspStatus" class="status-badge">200</span>
+                  <span id="inspDuration" class="muted mono">0 ms</span>
+                </div>
+                <div class="inspector-actions">
+                  <button id="btnCopyCurl" class="btn btn-sm btn-secondary">Copy cURL</button>
+                  <button id="btnReplay" class="btn btn-sm btn-primary">Replay</button>
+                </div>
+              </div>
+
+              <div class="inspector-meta">
+                <div class="meta-row">
+                  <span class="meta-label">Local Path</span>
+                  <code id="inspLocalPath" class="mono break-all"></code>
+                </div>
+                <div class="meta-row">
+                  <span class="meta-label">Target URL</span>
+                  <code id="inspTargetUrl" class="mono break-all"></code>
+                </div>
+                <div class="meta-row">
+                  <span class="meta-label">Route / IP</span>
+                  <span id="inspRouteClient" class="mono"></span>
+                </div>
+                <div id="inspErrorBox" class="alert-error hidden"></div>
+              </div>
+
+              <div class="subtabs">
+                <button class="subtab active" data-subtab="response">Response</button>
+                <button class="subtab" data-subtab="request">Request</button>
+              </div>
+
+              <div id="subtab-response" class="subtab-pane active">
+                <h4>Response Headers</h4>
+                <div id="inspResHeaders" class="kv-box mono"></div>
+                <div class="section-head">
+                  <h4>Response Body <span id="inspResSize" class="muted"></span></h4>
+                  <button id="btnCopyResBody" class="btn-link">Copy</button>
+                </div>
+                <pre id="inspResBody" class="code-box mono"></pre>
+              </div>
+
+              <div id="subtab-request" class="subtab-pane">
+                <h4>Request Headers</h4>
+                <div id="inspReqHeaders" class="kv-box mono"></div>
+                <div class="section-head">
+                  <h4>Request Body <span id="inspReqSize" class="muted"></span></h4>
+                  <button id="btnCopyReqBody" class="btn-link">Copy</button>
+                </div>
+                <pre id="inspReqBody" class="code-box mono"></pre>
+              </div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- TAB 3: REVERSE PROXY ROUTES -->
+      <section id="tab-routes" class="tab-panel">
+        <div class="section-bar">
+          <div>
+            <h2>Danh sách Reverse Proxy Routes</h2>
+            <p class="muted">Thay đổi có hiệu lực ngay lập tức và tự lưu vào <code id="configPathInline">config/routes.json</code>. Quy tắc ưu tiên: prefix dài nhất khớp trước.</p>
+          </div>
+          <button id="btnAddRoute" class="btn btn-primary">+ Thêm Route mới</button>
+        </div>
+        <div id="routesList" class="routes-grid"></div>
+      </section>
+
+      <!-- TAB 4: QUICK TESTER -->
+      <section id="tab-tester" class="tab-panel">
+        <div class="tester-grid">
+          <div class="card panel-pad">
+            <h2>Gửi thử Request qua Reverse Proxy Local</h2>
+            <p class="muted">Request sẽ đi trực tiếp qua Reverse Proxy và hiển thị realtime trong tab Traffic.</p>
+
+            <div class="quick-routes" id="quickRouteChips"></div>
+
+            <div class="tester-row">
+              <select id="testMethod" class="select" style="width: 120px;">
+                <option value="GET">GET</option>
+                <option value="POST">POST</option>
+                <option value="PUT">PUT</option>
+                <option value="PATCH">PATCH</option>
+                <option value="DELETE">DELETE</option>
+                <option value="OPTIONS">OPTIONS</option>
+              </select>
+              <input id="testPath" type="text" class="input mono" placeholder="/local-echo/hello?name=proxy" value="/local-echo/hello?from=dashboard">
+              <button id="btnSendTest" class="btn btn-primary">Gửi Request</button>
+            </div>
+
+            <label class="field-label" for="testHeaders">Custom Headers (mỗi dòng 1 header: <code>Key: Value</code>)</label>
+            <textarea id="testHeaders" class="textarea mono" rows="3" placeholder="Content-Type: application/json&#10;X-Custom-Test: 123"></textarea>
+
+            <div class="section-head">
+              <label class="field-label" for="testBody">Request Body (POST / PUT / PATCH)</label>
+              <button id="btnFormatTestBody" class="btn-link" type="button">Format JSON</button>
+            </div>
+            <textarea id="testBody" class="textarea mono" rows="6" placeholder='{"message": "Xin chào Java Proxy Local!"}'></textarea>
+          </div>
+
+          <div class="card panel-pad">
+            <div class="section-head">
+              <h2>Kết quả phản hồi</h2>
+              <div id="testResultMeta" class="tester-meta"></div>
+            </div>
+            <h4>Response Headers</h4>
+            <div id="testResHeaders" class="kv-box mono">Chưa gửi request nào.</div>
+            <h4>Response Body</h4>
+            <pre id="testResBody" class="code-box mono" style="min-height: 220px;">—</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: SETTINGS & JSON -->
+      <section id="tab-settings" class="tab-panel">
+        <div class="settings-grid">
+          <div class="card panel-pad">
+            <h2>Thông tin Server</h2>
+            <div id="serverInfoBox" class="kv-box mono"></div>
+
+            <h2 style="margin-top: 20px;">Cài đặt chung</h2>
+            <form id="settingsForm" class="form-stack">
+              <div class="form-group">
+                <label for="setTimeoutMs">Default Upstream Timeout (ms)</label>
+                <input id="setTimeoutMs" type="number" class="input" min="1000" max="300000" step="1000" required>
+              </div>
+              <div class="form-group">
+                <label for="setMaxLogs">Số lượng log lưu trong bộ nhớ (50 - 5000)</label>
+                <input id="setMaxLogs" type="number" class="input" min="50" max="5000" step="50" required>
+              </div>
+              <div class="form-group">
+                <label for="setMaxPreview">Giới hạn preview body (bytes, tối đa 262144)</label>
+                <input id="setMaxPreview" type="number" class="input" min="1024" max="262144" step="1024" required>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary">Lưu cài đặt</button>
+              </div>
+            </form>
+          </div>
+
+          <div class="card panel-pad">
+            <div class="section-head">
+              <h2>Import / Export Reverse Proxy Routes JSON</h2>
+              <div class="btn-row">
+                <button id="btnExportJson" class="btn btn-sm btn-secondary">Tải file JSON</button>
+                <button id="btnCopyJson" class="btn btn-sm btn-secondary">Copy JSON</button>
+              </div>
+            </div>
+            <p class="muted">Bạn có thể chỉnh sửa trực tiếp mảng <code>routes</code> dưới đây và bấm Áp dụng để thay thế toàn bộ routes.</p>
+            <textarea id="routesJsonEditor" class="textarea mono" rows="16"></textarea>
+            <div class="form-actions" style="margin-top: 12px;">
+              <button id="btnImportJson" class="btn btn-primary">Áp dụng Routes JSON</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Proxy Profile Modal -->
+  <div id="profileModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal card">
+      <div class="modal-header">
+        <h3 id="profileModalTitle">Thêm Proxy Profile</h3>
+        <button id="btnCloseProfileModal" class="btn-icon">&times;</button>
+      </div>
+      <form id="profileForm" class="modal-body form-stack">
+        <input type="hidden" id="profId">
+        <div id="profileFormError" class="alert-error hidden"></div>
+
+        <div class="form-group">
+          <label for="profRaw">Dán nhanh chuỗi (tự tách tự động)</label>
+          <input id="profRaw" type="text" class="input mono" placeholder="host:port:user:pass hoặc socks5://user:pass@host:port">
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="profName">Tên Profile *</label>
+            <input id="profName" type="text" class="input" placeholder="US Proxy 01" required>
+          </div>
+          <div class="form-group">
+            <label for="profLocalPort">Port Browser riêng * (không trùng port cũ)</label>
+            <input id="profLocalPort" type="number" class="input mono" min="1024" max="65535" placeholder="9090" required>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="profProto">Giao thức</label>
+            <select id="profProto" class="select">
+              <option value="AUTO">AUTO (HTTP / SOCKS5)</option>
+              <option value="HTTP">HTTP / HTTPS</option>
+              <option value="SOCKS5">SOCKS5</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="profHost">Host / IP Upstream *</label>
+            <input id="profHost" type="text" class="input mono" placeholder="198.51.100.10" required>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="profPort">Port Upstream *</label>
+            <input id="profPort" type="number" class="input mono" min="1" max="65535" placeholder="56249" required>
+          </div>
+          <div class="form-group">
+            <label for="profUser">Username (tuỳ chọn)</label>
+            <input id="profUser" type="text" class="input mono" placeholder="username">
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="profPass">Password (tuỳ chọn)</label>
+          <input id="profPass" type="text" class="input mono" placeholder="password">
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnCancelProfileModal" class="btn btn-secondary">Hủy</button>
+          <button type="submit" class="btn btn-primary">Lưu Profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Manual GeoIP Override Modal -->
+  <div id="geoModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal card">
+      <div class="modal-header">
+        <h3 id="geoModalTitle">Chỉnh tay Timezone, Language &amp; GPS</h3>
+        <button id="btnCloseGeoModal" class="btn-icon">&times;</button>
+      </div>
+      <form id="geoForm" class="modal-body form-stack">
+        <input type="hidden" id="geoEditProfileId">
+        <div id="geoFormError" class="alert-error hidden"></div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="geoEditTz">Timezone (IANA)</label>
+            <input id="geoEditTz" type="text" class="input mono" placeholder="America/New_York" required>
+          </div>
+          <div class="form-group">
+            <label for="geoEditLocale">Locale (navigator.language)</label>
+            <input id="geoEditLocale" type="text" class="input mono" placeholder="en-US" required>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="geoEditAcceptLang">Accept-Language Header</label>
+          <input id="geoEditAcceptLang" type="text" class="input mono" placeholder="en-US,en;q=0.9" required>
+        </div>
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="geoEditLat">Latitude (Vĩ độ)</label>
+            <input id="geoEditLat" type="number" step="0.000001" class="input mono" required>
+          </div>
+          <div class="form-group">
+            <label for="geoEditLon">Longitude (Kinh độ)</label>
+            <input id="geoEditLon" type="number" step="0.000001" class="input mono" required>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" id="btnCancelGeoModal" class="btn btn-secondary">Hủy</button>
+          <button type="submit" class="btn btn-primary">Áp dụng ngay</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Reverse Proxy Route Modal -->
+  <div id="routeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="routeModalTitle">
+    <div class="modal card">
+      <div class="modal-header">
+        <h3 id="routeModalTitle">Thêm Route mới</h3>
+        <button id="btnCloseModal" class="btn-icon" aria-label="Đóng">&times;</button>
+      </div>
+      <form id="routeForm" class="modal-body form-stack">
+        <input type="hidden" id="routeId">
+        <div id="routeFormError" class="alert-error hidden"></div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="routeName">Tên Route *</label>
+            <input id="routeName" type="text" class="input" placeholder="Ví dụ: Backend Local 3000" required>
+          </div>
+          <div class="form-group">
+            <label for="routeTimeout">Timeout (ms)</label>
+            <input id="routeTimeout" type="number" class="input" min="1000" max="300000" value="30000">
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="routePrefix">Path Prefix *</label>
+            <input id="routePrefix" type="text" class="input mono" placeholder="/api" required>
+            <small class="muted">Khớp theo segment, ví dụ <code>/api</code> khớp <code>/api/users</code>.</small>
+          </div>
+          <div class="form-group">
+            <label for="routeTarget">Target URL *</label>
+            <input id="routeTarget" type="url" class="input mono" placeholder="http://localhost:3000" required>
+            <small class="muted">Bắt đầu bằng <code>http://</code> hoặc <code>https://</code>.</small>
+          </div>
+        </div>
+
+        <div class="checkbox-grid">
+          <label class="checkbox-item">
+            <input id="routeEnabled" type="checkbox" checked>
+            <span>Bật Route (Enabled)</span>
+          </label>
+          <label class="checkbox-item">
+            <input id="routeStripPrefix" type="checkbox" checked>
+            <span>Cắt Path Prefix (Strip Prefix)</span>
+          </label>
+          <label class="checkbox-item">
+            <input id="routeCors" type="checkbox" checked>
+            <span>Tự động xử lý CORS</span>
+          </label>
+          <label class="checkbox-item">
+            <input id="routeInsecureSsl" type="checkbox">
+            <span>Bỏ qua SSL tự ký (Self-Signed)</span>
+          </label>
+          <label class="checkbox-item">
+            <input id="routeFollowRedirects" type="checkbox">
+            <span>Tự theo dõi Redirect (3xx)</span>
+          </label>
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="routeReqHeaders">Custom Request Headers (<code>Key: Value</code>)</label>
+            <textarea id="routeReqHeaders" class="textarea mono" rows="3" placeholder="X-Api-Key: secret&#10;Authorization: Bearer ..."></textarea>
+          </div>
+          <div class="form-group">
+            <label for="routeResHeaders">Custom Response Headers (<code>Key: Value</code>)</label>
+            <textarea id="routeResHeaders" class="textarea mono" rows="3" placeholder="X-Env: local-dev"></textarea>
+          </div>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" id="btnCancelModal" class="btn btn-secondary">Hủy</button>
+          <button type="submit" class="btn btn-primary">Lưu Route</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

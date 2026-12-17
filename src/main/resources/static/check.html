@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Kiểm tra rò rỉ Proxy &amp; Fingerprint — Java Web Proxy Local</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    .check-shell { max-width: 1120px; margin: 0 auto; padding: 20px; }
+    .check-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    .check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 14px; }
+    .check-card { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+    .check-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .check-card h3 { margin: 0; font-size: 15px; }
+    .verdict { font-family: var(--mono); font-size: 11.5px; font-weight: 700; padding: 3px 8px; border-radius: 999px; }
+    .v-pass { background: var(--green-bg); color: var(--green); }
+    .v-warn { background: var(--amber-bg); color: var(--amber); }
+    .v-fail { background: var(--red-bg); color: var(--red); }
+    .v-info { background: var(--blue-bg); color: var(--blue); }
+    .ext-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+  <div class="check-shell">
+    <div class="check-header">
+      <div>
+        <h1 style="margin:0 0 4px; font-size: 20px;">Kiểm tra Rò rỉ Proxy, WebRTC 2 Lớp &amp; Fingerprint</h1>
+        <p class="muted" style="margin:0;">Trang này tự kiểm tra trực tiếp trên trình duyệt hiện tại: IP thoát, WebRTC ICE leak, Timezone, Language + Accept-Language, và GPS.</p>
+      </div>
+      <div class="btn-row">
+        <a href="/__proxy/" class="btn btn-secondary">&larr; Về Dashboard</a>
+        <button id="btnToggleFromCheck" class="btn btn-primary">...</button>
+        <button id="btnRerunCheck" class="btn btn-secondary">Chạy lại kiểm tra</button>
+      </div>
+    </div>
+
+    <div class="check-grid">
+      <!-- 1. Proxy & Exit IP -->
+      <div class="card check-card">
+        <div class="check-card-head">
+          <h3>1. IP Thoát &amp; Proxy Bridge</h3>
+          <span id="vIp" class="verdict v-info">Đang kiểm tra...</span>
+        </div>
+        <div id="boxIp" class="kv-box mono"></div>
+      </div>
+
+      <!-- 2. WebRTC 2-Layer -->
+      <div class="card check-card">
+        <div class="check-card-head">
+          <h3>2. Chống rò rỉ WebRTC (WAN + LAN)</h3>
+          <span id="vWebrtc" class="verdict v-info">Đang kiểm tra...</span>
+        </div>
+        <div id="boxWebrtc" class="kv-box mono"></div>
+      </div>
+
+      <!-- 3. Timezone -->
+      <div class="card check-card">
+        <div class="check-card-head">
+          <h3>3. Múi giờ (Timezone &amp; Date)</h3>
+          <span id="vTz" class="verdict v-info">Đang kiểm tra...</span>
+        </div>
+        <div id="boxTz" class="kv-box mono"></div>
+      </div>
+
+      <!-- 4. Language & Accept-Language -->
+      <div class="card check-card">
+        <div class="check-card-head">
+          <h3>4. Ngôn ngữ &amp; Accept-Language</h3>
+          <span id="vLang" class="verdict v-info">Đang kiểm tra...</span>
+        </div>
+        <div id="boxLang" class="kv-box mono"></div>
+      </div>
+
+      <!-- 5. GPS Geolocation -->
+      <div class="card check-card">
+        <div class="check-card-head">
+          <h3>5. Tọa độ GPS (Geolocation)</h3>
+          <span id="vGeo" class="verdict v-info">Đang kiểm tra...</span>
+        </div>
+        <div id="boxGeo" class="kv-box mono"></div>
+      </div>
+
+      <!-- 6. Browser Protection Status -->
+      <div class="card check-card">
+        <div class="check-card-head">
+          <h3>6. Trạng thái Bảo vệ Trình duyệt</h3>
+          <span id="vExt" class="verdict v-info">Đang kiểm tra...</span>
+        </div>
+        <div id="boxExt" class="kv-box mono"></div>
+      </div>
+    </div>
+
+    <div class="card panel-pad" style="margin-top: 16px;">
+      <h3 style="margin:0 0 8px;">Kiểm tra chéo trên các trang công khai (mở khi đã cài Extension)</h3>
+      <div class="ext-links">
+        <a class="btn btn-primary" href="https://checkip.com/" target="_blank" rel="noopener">CheckIP.com ↗</a>
+        <a class="btn btn-secondary" href="https://browserleaks.com/webrtc" target="_blank" rel="noopener">BrowserLeaks WebRTC ↗</a>
+        <a class="btn btn-secondary" href="https://browserleaks.com/geo" target="_blank" rel="noopener">BrowserLeaks GPS ↗</a>
+        <a class="btn btn-secondary" href="https://browserleaks.com/javascript" target="_blank" rel="noopener">BrowserLeaks Timezone/JS ↗</a>
+        <a class="btn btn-secondary" href="https://ipleak.net/" target="_blank" rel="noopener">IPLeak.net ↗</a>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const $ = (id) => document.getElementById(id);
+      const targetProfileId = new URLSearchParams(window.location.search).get("profileId") || "";
+      let bridgeState = null;
+
+      function esc(s) {
+        return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      }
+
+      function renderKv(el, obj) {
+        el.innerHTML = Object.entries(obj)
+          .map(([k, v]) => `<div class="kv-line"><span class="kv-key">${esc(k)}</span><span class="kv-val">${esc(v)}</span></div>`)
+          .join("");
+      }
+
+      function setVerdict(id, cls, text) {
+        const el = $(id);
+        el.className = "verdict " + cls;
+        el.textContent = text;
+      }
+
+      async function checkWebRtcLive() {
+        const hasPc = typeof window.RTCPeerConnection === "function";
+        if (!hasPc) {
+          return { blocked: true, candidates: [], leakedIps: [], note: "RTCPeerConnection đã bị vô hiệu hóa hoàn toàn (Hard Block)" };
+        }
+        return new Promise((resolve) => {
+          const candidates = [];
+          const ips = new Set();
+          let settled = false;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            try { pc.close(); } catch (_) {}
+            resolve({ blocked: false, candidates, leakedIps: [...ips], note: candidates.length ? "Thu được ICE candidates" : "Không có ICE candidate rò rỉ (0 IP)" });
+          };
+          let pc;
+          try {
+            pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+            pc.createDataChannel("leak-test");
+            pc.onicecandidate = (ev) => {
+              if (!ev || !ev.candidate) {
+                finish();
+                return;
+              }
+              const line = ev.candidate.candidate || "";
+              candidates.push(line);
+              const m = line.match(/([0-9]{1,3}(\.[0-9]{1,3}){3}|[a-f0-9]{1,4}(:[a-f0-9]{0,4}){2,7}|[a-z0-9-]+\.local)/gi);
+              if (m) m.forEach((ip) => ips.add(ip));
+            };
+            pc.createOffer().then((offer) => pc.setLocalDescription(offer)).catch(() => finish());
+            setTimeout(finish, 1800);
+          } catch (e) {
+            resolve({ blocked: true, candidates: [], leakedIps: [], note: "RTCPeerConnection bị chặn: " + e.message });
+          }
+        });
+      }
+
+      async function checkGeolocationLive() {
+        let permState = "unknown";
+        try {
+          if (navigator.permissions) {
+            const st = await navigator.permissions.query({ name: "geolocation" });
+            permState = st.state;
+          }
+        } catch (_) {}
+
+        if (!navigator.geolocation) {
+          return { ok: false, permState, error: "Geolocation API không khả dụng" };
+        }
+        if (permState === "denied") {
+          return { ok: false, permState, error: "Quyền Geolocation đang bị từ chối" };
+        }
+        // Only auto-prompt if granted or spoofed active
+        const spoofActive = Boolean(
+          window.__PROXY_LOCAL_CDP_ACTIVE__ ||
+          (window.__PROXY_LOCAL_CONFIG__ && window.__PROXY_LOCAL_CONFIG__.enabled)
+        );
+        if (permState !== "granted" && !spoofActive) {
+          return { ok: false, permState, error: "Proxy đang tắt — trình duyệt giữ nguyên chế độ hỏi quyền gốc (" + permState + ")" };
+        }
+        return new Promise((resolve) => {
+          navigator.geolocation.getCurrentPosition(
+            (pos) => resolve({
+              ok: true,
+              permState,
+              lat: pos.coords.latitude,
+              lon: pos.coords.longitude,
+              accuracy: pos.coords.accuracy
+            }),
+            (err) => resolve({ ok: false, permState, error: err.message }),
+            { timeout: 3000 }
+          );
+        });
+      }
+
+      async function runAllChecks() {
+        const stateQuery = targetProfileId ? `?profileId=${encodeURIComponent(targetProfileId)}` : "";
+        // Fetch server bridge state + echo headers
+        const [stateRes, echoRes] = await Promise.all([
+          fetch("/__proxy/api/bridge/state" + stateQuery, { cache: "no-store" }).then((r) => r.json()).catch(() => null),
+          fetch("/__proxy/api/echo", { cache: "no-store" }).then((r) => r.json()).catch(() => null)
+        ]);
+        bridgeState = stateRes;
+
+        const btnToggle = $("btnToggleFromCheck");
+        if (bridgeState && bridgeState.enabled) {
+          btnToggle.textContent = "Tắt Proxy (Khôi phục gốc)";
+          btnToggle.className = "btn btn-danger-outline";
+        } else {
+          btnToggle.textContent = "Bật Proxy 1-Click";
+          btnToggle.className = "btn btn-primary";
+        }
+
+        const proxyOn = Boolean(bridgeState && bridgeState.enabled);
+        const expectedGeo = proxyOn ? bridgeState.geo : null;
+
+        // 1. Browser Exit IP check (real browser fetch to ipwho.is)
+        let browserIpInfo = null;
+        try {
+          const r = await fetch("https://ipwho.is/", { cache: "no-store" });
+          browserIpInfo = await r.json();
+        } catch (e) {
+          browserIpInfo = { error: e.message };
+        }
+
+        const browserIp = browserIpInfo && browserIpInfo.ip ? browserIpInfo.ip : (browserIpInfo?.error || "Không truy cập được ipwho.is");
+        const ipMatch = proxyOn && expectedGeo && browserIp === expectedGeo.ip;
+        setVerdict("vIp", proxyOn ? (ipMatch ? "v-pass" : "v-warn") : "v-info",
+          proxyOn ? (ipMatch ? "PASS — Đúng IP Proxy" : "CHƯA QUA EXTENSION") : "PROXY ĐANG TẮT (IP GỐC)");
+        renderKv($("boxIp"), {
+          "Trạng thái Proxy Bridge": proxyOn ? `BẬT (${bridgeState.detectedProtocol})` : "TẮT (Mạng gốc)",
+          "IP Proxy mục tiêu (Java)": expectedGeo ? `${expectedGeo.ip} (${expectedGeo.city}, ${expectedGeo.countryCode})` : "—",
+          "IP trình duyệt đang dùng": browserIpInfo?.ip ? `${browserIpInfo.ip} (${browserIpInfo.city || ""}, ${browserIpInfo.country_code || ""})` : browserIp
+        });
+
+        // 2. WebRTC check
+        const rtc = await checkWebRtcLive();
+        if (proxyOn) {
+          const clean = rtc.blocked || rtc.leakedIps.length === 0;
+          setVerdict("vWebrtc", clean ? "v-pass" : "v-fail", clean ? "PASS — 0 IP Rò rỉ" : "RÒ RỈ IP!");
+        } else {
+          setVerdict("vWebrtc", "v-info", rtc.blocked ? "Đang chặn" : "Nguyên bản (Gốc)");
+        }
+        renderKv($("boxWebrtc"), {
+          "RTCPeerConnection": typeof window.RTCPeerConnection === "function" ? "Có sẵn" : "Đã khoá (undefined)",
+          "ICE Candidates": String(rtc.candidates.length),
+          "IP phát hiện qua WebRTC": rtc.leakedIps.length ? rtc.leakedIps.join(", ") : "Không có (An toàn 100%)",
+          "Ghi chú": rtc.note
+        });
+
+        // 3. Timezone check
+        const now = new Date();
+        const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const offsetMin = now.getTimezoneOffset();
+        const tzMatch = proxyOn && expectedGeo && browserTz === expectedGeo.timezone;
+        setVerdict("vTz", proxyOn ? (tzMatch ? "v-pass" : "v-warn") : "v-info",
+          proxyOn ? (tzMatch ? "PASS — Khớp Timezone" : "CHƯA KHỚP") : "MÚI GIỜ GỐC");
+        renderKv($("boxTz"), {
+          "Intl TimeZone trình duyệt": browserTz,
+          "Timezone của IP Proxy": expectedGeo ? expectedGeo.timezone : "—",
+          "getTimezoneOffset()": `${offsetMin} phút`,
+          "Date.toString()": now.toString()
+        });
+
+        // 4. Language & Accept-Language
+        const acceptLangHeader = echoRes?.headers?.["Accept-language"] || echoRes?.headers?.["Accept-Language"] || "(không thấy)";
+        const langMatch = proxyOn && expectedGeo && navigator.language === expectedGeo.locale;
+        setVerdict("vLang", proxyOn ? (langMatch ? "v-pass" : "v-warn") : "v-info",
+          proxyOn ? (langMatch ? "PASS — Khớp Language" : "CHƯA KHỚP") : "NGÔN NGỮ GỐC");
+        renderKv($("boxLang"), {
+          "navigator.language": navigator.language,
+          "navigator.languages": (navigator.languages || []).join(", "),
+          "Accept-Language Header": acceptLangHeader,
+          "Mục tiêu theo IP Proxy": expectedGeo ? `${expectedGeo.locale} (${expectedGeo.acceptLanguage})` : "—"
+        });
+
+        // 5. GPS Geolocation
+        const geoRes = await checkGeolocationLive();
+        if (proxyOn) {
+          const geoOk = geoRes.ok && expectedGeo && Math.abs(geoRes.lat - expectedGeo.latitude) < 0.05 && Math.abs(geoRes.lon - expectedGeo.longitude) < 0.05;
+          setVerdict("vGeo", geoOk ? "v-pass" : "v-warn", geoOk ? "PASS — Khớp GPS" : "CHƯA KHỚP");
+        } else {
+          setVerdict("vGeo", "v-info", "GPS GỐC");
+        }
+        renderKv($("boxGeo"), {
+          "Permissions (geolocation)": geoRes.permState,
+          "GPS trình duyệt trả về": geoRes.ok ? `${geoRes.lat.toFixed(6)}, ${geoRes.lon.toFixed(6)} (±${geoRes.accuracy}m)` : geoRes.error,
+          "GPS mục tiêu theo Proxy": expectedGeo ? `${Number(expectedGeo.latitude).toFixed(6)}, ${Number(expectedGeo.longitude).toFixed(6)}` : "—"
+        });
+
+        // 6. Browser Protection Status (CDP Native + Extension + Scope)
+        const cdpInjected = Boolean(window.__PROXY_LOCAL_CDP_ACTIVE__);
+        const extInjected = Boolean(window.__PROXY_LOCAL_SPOOF_INSTALLED__);
+        const protectedTab = cdpInjected || extInjected;
+        const cdpOn = Boolean(bridgeState?.managedBrowser?.cdpConnected);
+        const sysOn = Boolean(bridgeState?.systemProxy?.active);
+        const bp = bridgeState?.managedBrowser?.launchedBridgePort || bridgeState?.bridgePort || 8888;
+        setVerdict("vExt", proxyOn ? (protectedTab ? "v-pass" : "v-warn") : "v-info",
+          proxyOn
+            ? (protectedTab ? "PASS — Đã Bảo Vệ Đầy Đủ" : "Mở trong Trình duyệt Proxy để test")
+            : "ĐANG TẮT (MẠNG GỐC)");
+        renderKv($("boxExt"), {
+          "Trình duyệt Proxy": cdpOn ? `${bridgeState.managedBrowser.browserName} (Port :${bp})` : "Chưa mở",
+          "Bảo vệ CDP Native trên tab này": cdpInjected ? "Đang hoạt động (WebRTC + TZ + Lang + GPS)" : "Không (tab ngoài trình duyệt Proxy)",
+          "Bảo vệ Extension trên tab này": extInjected ? "Đang hoạt động" : "Không bắt buộc (đã có CDP Native)",
+          "Mạng Windows gốc": sysOn ? `Đang đồng bộ System Proxy (${bridgeState.systemProxy.server})` : "Giữ nguyên IP gốc (chỉ đổi trên trình duyệt Proxy)"
+        });
+      }
+
+      $("btnRerunCheck").addEventListener("click", runAllChecks);
+      $("btnToggleFromCheck").addEventListener("click", async () => {
+        $("btnToggleFromCheck").disabled = true;
+        try {
+          if (bridgeState && bridgeState.enabled) {
+            await fetch("/__proxy/api/bridge/deactivate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(targetProfileId ? { profileId: targetProfileId } : {})
+            });
+          } else {
+            await fetch("/__proxy/api/bridge/activate", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(targetProfileId ? { profileId: targetProfileId } : {})
+            });
+          }
+          setTimeout(() => location.reload(), 350);
+        } finally {
+          $("btnToggleFromCheck").disabled = false;
+        }
+      });
+
+      runAllChecks();
+    })();
+  </script>
+</body>
+</html>

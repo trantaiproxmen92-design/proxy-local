@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <title>Java Web Proxy Local</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div>
+        <h1>Proxy Local</h1>
+        <span id="serverBadge" class="sub-badge offline">Đang kiểm tra server...</span>
+      </div>
+      <button id="btnPower" class="power-btn off" disabled>
+        <span class="power-dot"></span>
+        <span id="powerLabel">BẬT PROXY</span>
+      </button>
+    </header>
+
+    <div id="errorBox" class="error-box hidden"></div>
+
+    <section class="card">
+      <label class="label" for="profileSelect">Chọn Proxy Profile</label>
+      <select id="profileSelect" class="select"></select>
+
+      <label class="label" for="quickInput" style="margin-top:8px;">Hoặc dán nhanh <code>host:port:user:pass</code></label>
+      <div class="row">
+        <input id="quickInput" type="text" class="input mono" placeholder="198.51.100.10:8080:user:pass">
+        <button id="btnQuickConnect" class="btn btn-primary">Bật</button>
+      </div>
+    </section>
+
+    <section id="geoCard" class="card geo-card hidden">
+      <div class="geo-top">
+        <strong id="geoIp" class="mono">—</strong>
+        <span id="geoProto" class="chip">HTTP</span>
+      </div>
+      <div id="geoLocation" class="muted"></div>
+      <div class="geo-grid mono">
+        <div><span>Timezone</span><strong id="geoTz">—</strong></div>
+        <div><span>Language</span><strong id="geoLang">—</strong></div>
+        <div><span>GPS</span><strong id="geoGps">—</strong></div>
+        <div><span>WebRTC</span><strong id="geoWebrtc">2-Layer Block</strong></div>
+      </div>
+      <button id="btnRefreshGeo" class="btn btn-secondary full" style="margin-top:8px;">Quét lại GeoIP</button>
+    </section>
+
+    <section class="card toggles">
+      <label class="check-row">
+        <input id="chkHardBlock" type="checkbox" checked>
+        <span>WebRTC Lớp 2: Chặn triệt để (Hard Block)</span>
+      </label>
+      <label class="check-row">
+        <input id="chkAutoReload" type="checkbox" checked>
+        <span>Tự reload tab sau khi Bật / Tắt Proxy</span>
+      </label>
+    </section>
+
+    <footer class="footer">
+      <button id="btnOpenCheck" class="btn btn-secondary">Kiểm tra rò rỉ</button>
+      <button id="btnOpenDash" class="btn btn-secondary">Mở Dashboard</button>
+    </footer>
+  </div>
+
+  <script src="runtime-config.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

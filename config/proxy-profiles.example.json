@@ -1,0 +1,28 @@
+{
+  "lastSelectedProfileId": "",
+  "settings": {
+    "bridgePort": 9088,
+    "webrtcMode": "hard_block",
+    "killSwitch": true,
+    "autoReloadTab": true,
+    "spoofTimezone": true,
+    "spoofLanguage": true,
+    "spoofGeolocation": true,
+    "syncSystemProxy": false,
+    "autoLaunchBrowser": true,
+    "cdpPort": 9222,
+    "systemProxyBypass": "localhost;127.0.0.1;::1;<local>"
+  },
+  "profiles": [
+    {
+      "id": "example-us-1",
+      "name": "Example Proxy US",
+      "protocol": "AUTO",
+      "host": "198.51.100.10",
+      "port": 8080,
+      "username": "your_username",
+      "password": "your_password",
+      "localPort": 9088
+    }
+  ]
+}
