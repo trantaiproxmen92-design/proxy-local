@@ -322,6 +322,28 @@ public final class AdminApiHandler implements HttpHandler {
             return;
         }
 
+        if ("/profiles/bulk".equals(path) && "POST".equalsIgnoreCase(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            List<String> lines = new ArrayList<>();
+            Object rawLines = body.get("lines");
+            if (rawLines instanceof List<?> list) {
+                for (Object item : list) {
+                    if (item != null) lines.add(String.valueOf(item));
+                }
+            } else {
+                String text = JsonCodec.asString(body, "text", "");
+                for (String l : text.split("\\r?\\n")) {
+                    lines.add(l);
+                }
+            }
+            String proto = JsonCodec.asString(body, "protocol", "AUTO");
+            int startPort = JsonCodec.asInt(body, "startPort", 0);
+            Map<String, Object> res = bridgeController.getProfileStore().bulkAddFromLines(lines, proto, startPort);
+            res.put("state", bridgeController.getStateSnapshot());
+            sendJson(exchange, 200, res);
+            return;
+        }
+
         if ("/profiles".equals(path)) {
             if ("GET".equalsIgnoreCase(method)) {
                 List<Map<String, Object>> list = new ArrayList<>();

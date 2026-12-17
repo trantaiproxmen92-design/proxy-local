@@ -143,6 +143,59 @@ public final class ProxyProfileStore {
         return candidate;
     }
 
+    public Map<String, Object> bulkAddFromLines(List<String> lines, String defaultProtocol, int startPort) throws IOException {
+        lock.writeLock().lock();
+        try {
+            List<ProxyProfile> next = new ArrayList<>(profiles);
+            List<Map<String, Object>> added = new ArrayList<>();
+            List<Map<String, Object>> errors = new ArrayList<>();
+
+            java.util.Set<Integer> usedPorts = new java.util.HashSet<>();
+            for (ProxyProfile p : next) {
+                if (p.getLocalPort() >= 1024) usedPorts.add(p.getLocalPort());
+            }
+            int candidatePort = (startPort >= 1024 && startPort <= 65535)
+                    ? startPort
+                    : suggestNextLocalPortUnlocked(next);
+
+            int lineNum = 0;
+            for (String raw : lines) {
+                lineNum++;
+                if (raw == null) continue;
+                String trimmed = raw.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+                    continue;
+                }
+                try {
+                    while (usedPorts.contains(candidatePort) && candidatePort < 65535) {
+                        candidatePort++;
+                    }
+                    ProxyProfile parsed = ProxyProfile.parseQuickString(trimmed, null, defaultProtocol)
+                            .withLocalPort(candidatePort);
+                    usedPorts.add(candidatePort);
+                    candidatePort++;
+                    next.add(parsed);
+                    added.add(parsed.toMap());
+                } catch (IllegalArgumentException e) {
+                    errors.add(Map.of("line", lineNum, "raw", trimmed, "error", e.getMessage()));
+                }
+            }
+
+            if (!added.isEmpty()) {
+                profiles = Collections.unmodifiableList(next);
+                saveUnlocked();
+            }
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("addedCount", added.size());
+            result.put("errorCount", errors.size());
+            result.put("added", added);
+            result.put("errors", errors);
+            return result;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
     public ProxyProfile addOrUpdateProfile(ProxyProfile profile) throws IOException {
         lock.writeLock().lock();
         try {

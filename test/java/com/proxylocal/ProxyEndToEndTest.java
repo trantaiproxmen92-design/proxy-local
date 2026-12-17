@@ -235,13 +235,13 @@ public final class ProxyEndToEndTest {
                     HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/")).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, dashHtml.statusCode(), "dashboard HTML 200");
-            assertTrue(dashHtml.body().contains("One-Click Proxy"), "dashboard has One-Click Proxy tab");
+            assertTrue(dashHtml.body().contains("Proxy Local") && dashHtml.body().contains("bulkModal"), "dashboard v2.0 HTML content");
 
             HttpResponse<String> checkHtml = client.send(
                     HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/check")).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, checkHtml.statusCode(), "leak check HTML 200");
-            assertTrue(checkHtml.body().contains("WebRTC"), "leak check HTML content");
+            assertTrue(checkHtml.body().contains("WebRTC") && checkHtml.body().contains("scoreRingArc"), "leak check v2.0 HTML content");
             pass("Dashboard UI & /__proxy/check serving");
 
             // B. Bridge API state, multi-profile auto-distinct ports, extension heartbeat & runtime-config.js write
@@ -255,6 +255,20 @@ public final class ProxyEndToEndTest {
             Map<String, Object> addedProf = (Map<String, Object>) JsonCodec.parseObject(addProfRes.body()).get("profile");
             int secondPort = ((Number) addedProf.get("localPort")).intValue();
             assertTrue(secondPort >= 8888 && secondPort != 9088, "distinct localPort auto-assigned: " + secondPort);
+
+            // Bulk import 2 dummy profiles with sequential auto-assigned ports
+            HttpResponse<String> bulkRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/profiles/bulk"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"198.51.100.20:8080:ua:pa\\n# comment line\\n198.51.100.21:8081:ub:pb\",\"protocol\":\"AUTO\",\"startPort\":9200}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, bulkRes.statusCode(), "bulk import 200");
+            Map<String, Object> bulkBody = JsonCodec.parseObject(bulkRes.body());
+            assertEquals(2L, bulkBody.get("addedCount"), "bulk import addedCount=2");
+            List<Map<String, Object>> bulkAdded = (List<Map<String, Object>>) bulkBody.get("added");
+            assertEquals(9200, ((Number) bulkAdded.get(0).get("localPort")).intValue(), "bulk first port 9200");
+            assertEquals(9201, ((Number) bulkAdded.get(1).get("localPort")).intValue(), "bulk second port 9201");
 
             HttpResponse<String> bridgeStateRes = client.send(
                     HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/state?extVersion=1.0.0")).GET().build(),

@@ -2,6 +2,22 @@
   const API = "/__proxy/api";
   const MAX_UI_LOGS = 500;
 
+  const ICONS = {
+    play: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+    stop: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+    browser: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="2" y1="9" x2="22" y2="9"/></svg>',
+    shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>',
+    dots: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="5" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="12" cy="19" r="1.3"/></svg>',
+    refresh: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+    sliders: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6m4-6v6"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+    bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+    sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+  };
+
   const state = {
     status: null,
     config: null,
@@ -12,6 +28,10 @@
     pendingLogs: [],
     eventSource: null,
     portDrafts: {},
+    viewMode: localStorage.getItem("proxy_local_view") === "table" ? "table" : "cards",
+    profileFilter: "all",
+    profileSearch: "",
+    openMenuId: null,
     filters: {
       search: "",
       method: "",
@@ -22,12 +42,63 @@
 
   const $ = (id) => document.getElementById(id);
 
+  // =========================================================================
+  // THEME & CUSTOM CONFIRM MODAL
+  // =========================================================================
+  function applyTheme(theme) {
+    const t = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", t);
+    localStorage.setItem("proxy_local_theme", t);
+    $("themeIcon").innerHTML = t === "dark" ? ICONS.sun : ICONS.moon;
+    $("themeLabel").textContent = t === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
+  }
+
+  let confirmResolver = null;
+  function showConfirm(title, message, confirmLabel = "Xác nhận", danger = true) {
+    return new Promise((resolve) => {
+      confirmResolver = resolve;
+      $("confirmTitle").textContent = title;
+      $("confirmMessage").textContent = message;
+      const okBtn = $("btnConfirmOk");
+      okBtn.textContent = confirmLabel;
+      okBtn.className = danger ? "btn btn-danger" : "btn btn-primary";
+      $("confirmModal").classList.remove("hidden");
+      okBtn.focus();
+    });
+  }
+
+  function resolveConfirm(answer) {
+    $("confirmModal").classList.add("hidden");
+    if (confirmResolver) {
+      const fn = confirmResolver;
+      confirmResolver = null;
+      fn(answer);
+    }
+  }
+
+  // =========================================================================
+  // UTILITIES
+  // =========================================================================
   function showToast(message, type = "info") {
     const el = document.createElement("div");
     el.className = "toast" + (type === "ok" ? " toast-ok" : type === "err" ? " toast-err" : "");
     el.textContent = message;
     $("toastContainer").appendChild(el);
-    setTimeout(() => el.remove(), 3800);
+    setTimeout(() => el.remove(), 3600);
+  }
+
+  function copyText(text, label = "Đã copy") {
+    if (!text) return;
+    navigator.clipboard.writeText(String(text)).then(
+      () => showToast(`${label}: ${text}`, "ok"),
+      () => showToast("Không copy được vào clipboard", "err")
+    );
+  }
+
+  function countryCodeToFlag(cc) {
+    if (!cc || typeof cc !== "string" || cc.length !== 2) return "🌐";
+    const up = cc.toUpperCase();
+    return String.fromCodePoint(...[...up].map((c) => 0x1F1E6 + c.charCodeAt(0) - 65));
   }
 
   function escapeHtml(text) {
@@ -66,11 +137,7 @@
     const trimmed = text.trim();
     if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
         (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-      try {
-        return JSON.stringify(JSON.parse(trimmed), null, 2);
-      } catch (_) {
-        return text;
-      }
+      try { return JSON.stringify(JSON.parse(trimmed), null, 2); } catch (_) { return text; }
     }
     return text;
   }
@@ -121,35 +188,44 @@
       ...options
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`);
-    }
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data;
   }
 
   // =========================================================================
-  // MULTI-PORT PROXY PROFILES & INLINE ACTIVE CARDS (IMAGE 2 INSIDE CARD!)
+  // MULTI-PORT PROFILES RENDERING (CARD VIEW + ADSPOWER TABLE VIEW)
   // =========================================================================
   function renderBridgeState(b) {
     if (!b) return;
     state.bridge = b;
 
     const activeCount = Number(b.activeCount || 0);
+    const profiles = b.profiles || [];
+    const sessions = b.sessions || {};
+
+    $("cntAll").textContent = profiles.length;
+    $("cntOn").textContent = activeCount;
+    $("cntOff").textContent = Math.max(0, profiles.length - activeCount);
+
     const topBadge = $("topProxyBadge");
-    const topBadgeText = $("topProxyBadgeText");
+    const topDot = $("topProxyDot");
     const tabBadge = $("badgeProxyState");
     const stopAllBtn = $("btnStopAllProxies");
 
     if (activeCount > 0) {
-      topBadge.className = "sse-badge sse-connected";
-      topBadgeText.textContent = `Proxy: BẬT (${activeCount} cổng)`;
+      topBadge.className = "sse-pill sse-connected";
+      topDot.className = "status-dot dot-green";
+      $("topProxyBadgeText").textContent = `${activeCount} cổng đang chạy`;
       tabBadge.textContent = `${activeCount} ON`;
+      tabBadge.className = "badge badge-green";
       stopAllBtn.classList.remove("hidden");
-      stopAllBtn.textContent = `Tắt tất cả (${activeCount})`;
+      $("stopAllText").textContent = `Tắt tất cả (${activeCount})`;
     } else {
-      topBadge.className = "sse-badge sse-off";
-      topBadgeText.textContent = "Proxy: TẮT";
+      topBadge.className = "sse-pill sse-off";
+      topDot.className = "status-dot dot-gray";
+      $("topProxyBadgeText").textContent = "0 đang chạy";
       tabBadge.textContent = "0 ON";
+      tabBadge.className = "badge";
       stopAllBtn.classList.add("hidden");
     }
 
@@ -157,7 +233,6 @@
       $("quickLocalPort").placeholder = `Port: ${b.suggestedNextPort || 9090}`;
     }
 
-    // Global settings controls
     const s = b.settings || {};
     $("selWebrtcMode").value = s.webrtcMode === "relay_filter" ? "relay_filter" : "hard_block";
     $("optAutoLaunchBrowser").checked = s.autoLaunchBrowser !== false;
@@ -171,7 +246,6 @@
       $("inputSysBypass").value = s.systemProxyBypass || "localhost;127.0.0.1;::1;<local>";
     }
 
-    const sessions = b.sessions || {};
     const errors = [];
     for (const sess of Object.values(sessions)) {
       if (sess.lastError) errors.push(`${sess.activeProfile?.name || sess.profileId}: ${sess.lastError}`);
@@ -185,39 +259,110 @@
       errBanner.classList.add("hidden");
     }
 
-    renderProfilesGrid(b.profiles || [], sessions, s, b.systemProxy);
+    renderProfilesList();
   }
 
-  function renderProfilesGrid(profiles, sessions, settings, systemProxy) {
-    const grid = $("profilesGrid");
-    if (!profiles.length) {
-      grid.innerHTML = `<div class="card panel-pad muted">Chưa có proxy profile nào. Bấm <strong>+ Thêm Proxy Profile</strong> hoặc dán chuỗi vào ô kết nối nhanh bên dưới.</div>`;
-      return;
-    }
+  function getFilteredProfiles() {
+    const profiles = state.bridge?.profiles || [];
+    const sessions = state.bridge?.sessions || {};
+    const q = state.profileSearch.toLowerCase();
 
-    // Preserve currently focused port input value so SSE updates never interrupt typing
+    return profiles
+      .filter((p) => {
+        const sess = sessions[p.id];
+        const isOn = Boolean(sess && sess.enabled);
+        if (state.profileFilter === "on" && !isOn) return false;
+        if (state.profileFilter === "off" && isOn) return false;
+        if (q) {
+          const geo = sess?.geo || {};
+          const hay = `${p.name} ${p.host} ${p.port} ${p.localPort} ${p.username || ""} ${geo.ip || ""} ${geo.city || ""} ${geo.country || ""} ${geo.timezone || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const sa = sessions[a.id];
+        const sb = sessions[b.id];
+        const scoreA = sa?.enabled ? 2 : (sa?.connecting ? 1 : 0);
+        const scoreB = sb?.enabled ? 2 : (sb?.connecting ? 1 : 0);
+        return scoreB - scoreA;
+      });
+  }
+
+  function renderOverflowMenu(p, isOn, activePort) {
+    const isOpen = state.openMenuId === p.id;
+    const menuHtml = isOpen
+      ? `<div class="dropdown-menu" data-menu-panel="${escapeHtml(p.id)}">
+          ${isOn ? `
+            <button class="dropdown-item" data-prof-action="refresh-geo" data-id="${escapeHtml(p.id)}">${ICONS.refresh}<span>Quét lại GeoIP</span></button>
+            <button class="dropdown-item" data-prof-action="manual-geo" data-id="${escapeHtml(p.id)}">${ICONS.sliders}<span>Chỉnh tay GeoIP</span></button>
+            <button class="dropdown-item" data-prof-action="copy-bridge" data-id="${escapeHtml(p.id)}">${ICONS.copy}<span>Copy 127.0.0.1:${escapeHtml(activePort)}</span></button>
+            <div class="dropdown-sep"></div>
+          ` : `
+            <button class="dropdown-item" data-prof-action="test" data-id="${escapeHtml(p.id)}">${ICONS.bolt}<span>Test GeoIP</span></button>
+          `}
+          <button class="dropdown-item" data-prof-action="edit" data-id="${escapeHtml(p.id)}">${ICONS.edit}<span>Sửa Profile</span></button>
+          <button class="dropdown-item" data-prof-action="reset-cache" data-id="${escapeHtml(p.id)}">${ICONS.refresh}<span>Xóa Cache port :${escapeHtml(activePort)}</span></button>
+          <div class="dropdown-sep"></div>
+          <button class="dropdown-item danger" data-prof-action="delete" data-id="${escapeHtml(p.id)}">${ICONS.trash}<span>Xóa Profile</span></button>
+        </div>`
+      : "";
+
+    return `
+      <div class="menu-anchor">
+        <button type="button" class="btn-icon-sq" data-toggle-menu="${escapeHtml(p.id)}" title="Thao tác khác" aria-label="Thao tác khác">${ICONS.dots}</button>
+        ${menuHtml}
+      </div>
+    `;
+  }
+
+  function renderProfilesList() {
+    const container = $("profilesContainer");
+    const sessions = state.bridge?.sessions || {};
+    const settings = state.bridge?.settings || {};
+    const systemProxy = state.bridge?.systemProxy;
+    const filtered = getFilteredProfiles();
+
     const activeEl = document.activeElement;
     const focusedPortProfileId = activeEl && activeEl.dataset ? activeEl.dataset.portInput : null;
     if (focusedPortProfileId) {
       state.portDrafts[focusedPortProfileId] = activeEl.value;
     }
 
-    // Put active/connecting cards first so expanded active cards sit cleanly at the top
-    const sorted = [...profiles].sort((a, b) => {
-      const sa = sessions[a.id];
-      const sb = sessions[b.id];
-      const scoreA = sa?.enabled ? 2 : (sa?.connecting ? 1 : 0);
-      const scoreB = sb?.enabled ? 2 : (sb?.connecting ? 1 : 0);
-      return scoreB - scoreA;
-    });
+    if (!filtered.length) {
+      const total = (state.bridge?.profiles || []).length;
+      container.innerHTML = `
+        <div class="card empty-state">
+          ${ICONS.shield}
+          <h3>${total === 0 ? "Chưa có Proxy Profile nào" : "Không tìm thấy Profile phù hợp"}</h3>
+          <p>${total === 0
+            ? "Thêm từng proxy hoặc bấm Nhập hàng loạt để dán nhiều dòng host:port:user:pass và mở nhiều trình duyệt độc lập cùng lúc."
+            : "Thử thay đổi từ khóa tìm kiếm hoặc chọn bộ lọc Tất cả."}</p>
+        </div>
+      `;
+      return;
+    }
 
-    grid.innerHTML = sorted
+    if (state.viewMode === "table") {
+      renderProfilesTableView(container, filtered, sessions);
+    } else {
+      renderProfilesCardView(container, filtered, sessions, settings, systemProxy);
+    }
+
+    if (focusedPortProfileId) {
+      const restored = container.querySelector(`input[data-port-input="${CSS.escape(focusedPortProfileId)}"]`);
+      if (restored) restored.focus();
+    }
+  }
+
+  function renderProfilesCardView(container, profiles, sessions, settings, systemProxy) {
+    const cardsHtml = profiles
       .map((p) => {
         const sess = sessions[p.id] || null;
         const isOn = Boolean(sess && sess.enabled);
         const isBusy = Boolean(sess && sess.connecting);
         const displayPort = state.portDrafts[p.id] ?? (sess?.bridgePort || p.localPort || 9088);
-        const maskedPass = p.password ? "•".repeat(Math.min(10, p.password.length)) : "(none)";
+        const maskedPass = p.password ? "•".repeat(Math.min(8, p.password.length)) : "(none)";
 
         if (isOn && sess) {
           const geo = sess.geo || {};
@@ -225,62 +370,70 @@
           const metrics = sess.metrics || {};
           const activePort = sess.bridgePort || p.localPort;
           const totalBytes = (metrics.bytesIn || 0) + (metrics.bytesOut || 0);
+          const flag = countryCodeToFlag(geo.countryCode);
           const browserText = mb.cdpConnected
-            ? `Trình duyệt Proxy: ${mb.browserName || "Browser"} (Port :${activePort} · ${mb.attachedTabs || 0} tab)`
-            : `Trình duyệt Proxy (Port :${activePort}): Chưa mở`;
+            ? `${mb.browserName || "Browser"} · Port :${activePort} (${mb.attachedTabs || 0} tab)`
+            : `Port :${activePort} (Chưa mở trình duyệt)`;
           const scopeText = systemProxy?.active
-            ? `Phạm vi: Toàn máy (System Proxy ${systemProxy.server})`
-            : `Phạm vi: Chỉ đổi IP trên trình duyệt Proxy :${activePort} (Mạng máy giữ nguyên)`;
-          const protectText = mb.cdpConnected
-            ? "Bảo vệ: ĐANG BẬT (WebRTC 2 lớp · Timezone · Lang · GPS)"
-            : "Bảo vệ: Bridge đang chạy — bấm 'Mở Trình Duyệt Chống Rò Rỉ'";
+            ? `Toàn máy (${systemProxy.server})`
+            : `Chỉ đổi IP trình duyệt :${activePort}`;
 
           return `
             <div class="card route-card profile-card-active">
               <div class="active-session-head">
                 <div>
                   <div class="active-session-title">
-                    ĐANG BẢO VỆ — ${escapeHtml(geo.ip || p.host)} (${escapeHtml(sess.detectedProtocol || "HTTP")})
-                    <span class="chip chip-on" style="margin-left:8px;">${escapeHtml(p.name)}</span>
+                    <span class="status-dot dot-green"></span>
+                    <span class="flag-badge">${flag}</span>
+                    <span>ĐANG BẢO VỆ —</span>
+                    <span class="mono copyable" data-copy="${escapeHtml(geo.ip || p.host)}" data-copy-label="Đã copy Exit IP" title="Bấm để copy Exit IP">${escapeHtml(geo.ip || p.host)}</span>
+                    <span class="chip chip-on">${escapeHtml(sess.detectedProtocol || "HTTP")} · ${sess.latencyMs || 0}ms</span>
+                    <span class="chip">${escapeHtml(p.name)}</span>
                   </div>
                   <div class="active-session-sub mono">
-                    Đang điền auth ngầm qua 127.0.0.1:${escapeHtml(activePort)} &rarr; ${escapeHtml(p.host)}:${escapeHtml(p.port)} · Hồ sơ riêng: out/browser-profiles/port-${escapeHtml(activePort)}
+                    Bridge <span class="copyable" data-copy="127.0.0.1:${escapeHtml(activePort)}" data-copy-label="Đã copy Bridge">127.0.0.1:${escapeHtml(activePort)}</span> &rarr; ${escapeHtml(p.host)}:${escapeHtml(p.port)} · Hồ sơ riêng: out/browser-profiles/port-${escapeHtml(activePort)}
                   </div>
                 </div>
+
+                <!-- 3 Primary Actions + Clean ⋯ Overflow Menu -->
                 <div class="power-actions">
-                  <a href="/__proxy/check?profileId=${encodeURIComponent(p.id)}" target="_blank" class="btn btn-sm btn-primary">Kiểm tra rò rỉ ngay ↗</a>
-                  <button class="btn btn-sm btn-secondary" data-prof-action="launch" data-id="${escapeHtml(p.id)}">Mở Trình Duyệt Chống Rò Rỉ</button>
-                  <button class="btn btn-sm btn-secondary" data-prof-action="refresh-geo" data-id="${escapeHtml(p.id)}">Quét lại GeoIP</button>
-                  <button class="btn btn-sm btn-secondary" data-prof-action="manual-geo" data-id="${escapeHtml(p.id)}">Chỉnh tay GeoIP</button>
-                  <button class="btn btn-sm btn-danger-outline" data-prof-action="reset-cache" data-id="${escapeHtml(p.id)}">Xóa Cache Profile</button>
-                  <button class="btn btn-sm btn-danger-outline" data-prof-action="deactivate" data-id="${escapeHtml(p.id)}">Tắt Proxy</button>
+                  <button class="btn btn-sm btn-primary" data-prof-action="launch" data-id="${escapeHtml(p.id)}">
+                    ${ICONS.browser}<span>Mở Browser</span>
+                  </button>
+                  <a href="/__proxy/check?profileId=${encodeURIComponent(p.id)}" target="_blank" class="btn btn-sm btn-secondary">
+                    ${ICONS.shield}<span>Leak Check ↗</span>
+                  </a>
+                  <button class="btn btn-sm btn-danger-outline" data-prof-action="deactivate" data-id="${escapeHtml(p.id)}">
+                    ${ICONS.stop}<span>Tắt Proxy</span>
+                  </button>
+                  ${renderOverflowMenu(p, true, activePort)}
                 </div>
               </div>
 
               <div class="power-badges">
-                <span class="chip ${mb.cdpConnected ? "chip-on" : "chip-warn"}">${escapeHtml(browserText)}</span>
-                <span class="chip chip-on">${escapeHtml(scopeText)}</span>
-                <span class="chip ${mb.cdpConnected ? "chip-on" : "chip-warn"}">${escapeHtml(protectText)}</span>
-                <span class="chip mono">Bridge 127.0.0.1:${escapeHtml(activePort)} · ${metrics.totalTunnels || 0} tunnels · ${formatBytes(totalBytes)}</span>
-                <span class="chip ${settings.killSwitch ? "chip-on" : ""}">Kill-Switch: ${settings.killSwitch ? `Fail-Closed (${metrics.blockedByKillSwitch || 0} blocked)` : "OFF"}</span>
+                <span class="chip ${mb.cdpConnected ? "chip-on" : "chip-warn"}">${ICONS.browser}${escapeHtml(browserText)}</span>
+                <span class="chip chip-info">${escapeHtml(scopeText)}</span>
+                <span class="chip ${mb.cdpConnected ? "chip-on" : "chip-warn"}">${ICONS.shield}WebRTC 2 lớp · TZ · Lang · GPS</span>
+                <span class="chip mono">${metrics.totalTunnels || 0} tunnels · ${formatBytes(totalBytes)}</span>
+                <span class="chip ${settings.killSwitch ? "chip-on" : ""}">Kill-Switch ${settings.killSwitch ? `ON (${metrics.blockedByKillSwitch || 0})` : "OFF"}</span>
                 <span class="chip mono">CDP :${escapeHtml(sess.cdpPort)}</span>
               </div>
 
               <div class="active-geo-strip mono">
                 <div class="id-item">
                   <span class="id-label">Vị trí / ISP</span>
-                  <strong>${escapeHtml([geo.city, geo.region, geo.countryCode].filter(Boolean).join(", ") || "—")} ${geo.isp ? `· ${escapeHtml(geo.isp)}` : ""}</strong>
+                  <strong>${flag} ${escapeHtml([geo.city, geo.region, geo.countryCode].filter(Boolean).join(", ") || "—")} ${geo.isp ? `· ${escapeHtml(geo.isp)}` : ""}</strong>
                 </div>
                 <div class="id-item highlight">
-                  <span class="id-label">Timezone</span>
+                  <span class="id-label">Múi giờ (Timezone)</span>
                   <strong>${escapeHtml(geo.timezone || "—")} (${formatUtcOffset(geo.utcOffsetSeconds)})</strong>
                 </div>
                 <div class="id-item highlight">
-                  <span class="id-label">Language / Accept-Language</span>
+                  <span class="id-label">Ngôn ngữ / Header</span>
                   <strong>${escapeHtml(geo.locale || "—")} · ${escapeHtml(geo.acceptLanguage || "—")}</strong>
                 </div>
                 <div class="id-item highlight">
-                  <span class="id-label">GPS (±${Number(geo.accuracyMeters || 35).toFixed(0)}m)</span>
+                  <span class="id-label">Tọa độ GPS (±${Number(geo.accuracyMeters || 35).toFixed(0)}m)</span>
                   <strong>${Number(geo.latitude || 0).toFixed(5)}, ${Number(geo.longitude || 0).toFixed(5)}</strong>
                 </div>
               </div>
@@ -292,8 +445,11 @@
           <div class="card route-card ${isBusy ? "profile-card-busy" : ""}">
             <div class="route-card-top">
               <div>
-                <div class="route-name">${escapeHtml(p.name)}</div>
-                <div class="muted mono" style="font-size:11.5px;">ID: ${escapeHtml(p.id)}</div>
+                <div class="route-name">
+                  <span class="status-dot ${isBusy ? "dot-amber" : "dot-gray"}"></span>
+                  <span>${escapeHtml(p.name)}</span>
+                </div>
+                <div class="muted mono" style="font-size:11px; margin-left:16px;">ID: ${escapeHtml(p.id)}</div>
               </div>
               <span class="chip ${isBusy ? "chip-warn" : ""}">${isBusy ? "ĐANG KẾT NỐI..." : escapeHtml(p.protocol)}</span>
             </div>
@@ -305,33 +461,114 @@
             </div>
 
             <div class="card-port-bar">
-              <label>Port Browser riêng:</label>
-              <input type="number" class="input mono port-input" min="1024" max="65535" value="${escapeHtml(displayPort)}" data-port-input="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""} title="Mỗi port mở 1 cửa sổ trình duyệt và thư mục dữ liệu riêng biệt">
-              <span class="muted mono" style="font-size:11.5px;">User: ${escapeHtml(p.username || "(none)")} · Pass: ${escapeHtml(maskedPass)}</span>
+              <label>Port Browser:</label>
+              <input type="number" class="input mono port-input" min="1024" max="65535" value="${escapeHtml(displayPort)}" data-port-input="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""} title="Port riêng tách biệt cookie & dữ liệu trình duyệt">
+              <span class="muted mono" style="font-size:11.5px;">${escapeHtml(p.username || "(no auth)")} · ${escapeHtml(maskedPass)}</span>
             </div>
 
             <div class="route-actions">
-              <button class="btn btn-sm btn-secondary" data-prof-action="test" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>Test GeoIP</button>
-              <button class="btn btn-sm btn-secondary" data-prof-action="edit" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>Sửa</button>
-              <button class="btn btn-sm btn-secondary" data-prof-action="reset-cache" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""} title="Xóa cookie/cache riêng của port này">Xóa Cache</button>
-              <button class="btn btn-sm btn-danger-outline" data-prof-action="delete" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>Xóa</button>
-              <button class="btn btn-sm btn-primary" data-prof-action="activate" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? "Đang bật..." : "Bật 1-Click"}</button>
+              <button class="btn btn-sm btn-secondary" data-prof-action="test" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>${ICONS.bolt}<span>Test</span></button>
+              <button class="btn btn-sm btn-primary" data-prof-action="activate" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>
+                ${isBusy ? '<span class="spinner"></span><span>Đang bật...</span>' : `${ICONS.play}<span>Bật 1-Click</span>`}
+              </button>
+              ${renderOverflowMenu(p, false, displayPort)}
             </div>
           </div>
         `;
       })
       .join("");
 
-    if (focusedPortProfileId) {
-      const restored = grid.querySelector(`input[data-port-input="${CSS.escape(focusedPortProfileId)}"]`);
-      if (restored) {
-        restored.focus();
-      }
-    }
+    container.innerHTML = `<div class="routes-grid">${cardsHtml}</div>`;
+  }
+
+  function renderProfilesTableView(container, profiles, sessions) {
+    const rowsHtml = profiles
+      .map((p) => {
+        const sess = sessions[p.id] || null;
+        const isOn = Boolean(sess && sess.enabled);
+        const isBusy = Boolean(sess && sess.connecting);
+        const displayPort = state.portDrafts[p.id] ?? (sess?.bridgePort || p.localPort || 9088);
+        const geo = sess?.geo || {};
+        const metrics = sess?.metrics || {};
+        const totalBytes = (metrics.bytesIn || 0) + (metrics.bytesOut || 0);
+        const flag = isOn ? countryCodeToFlag(geo.countryCode) : "";
+
+        return `
+          <tr class="${isOn ? "row-active" : ""}">
+            <td>
+              <span class="sse-pill ${isOn ? "sse-connected" : (isBusy ? "sse-connecting" : "sse-off")}">
+                <span class="status-dot ${isOn ? "dot-green" : (isBusy ? "dot-amber" : "dot-gray")}"></span>
+                <span>${isOn ? "BẬT" : (isBusy ? "..." : "TẮT")}</span>
+              </span>
+            </td>
+            <td>
+              <div style="font-weight:650;">${escapeHtml(p.name)}</div>
+              <div class="muted mono" style="font-size:11.5px;">${escapeHtml(p.protocol)} · ${escapeHtml(p.host)}:${escapeHtml(p.port)}</div>
+            </td>
+            <td>
+              ${
+                isOn
+                  ? `<span class="chip chip-on mono copyable" data-copy="127.0.0.1:${escapeHtml(displayPort)}" data-copy-label="Đã copy Bridge">:${escapeHtml(displayPort)}</span>`
+                  : `<input type="number" class="input mono port-input" min="1024" max="65535" value="${escapeHtml(displayPort)}" data-port-input="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>`
+              }
+            </td>
+            <td class="mono">
+              ${
+                isOn
+                  ? `<div><span>${flag}</span> <strong class="copyable" data-copy="${escapeHtml(geo.ip || "")}" data-copy-label="Đã copy Exit IP">${escapeHtml(geo.ip || "—")}</strong></div>
+                     <div class="muted" style="font-size:11.5px;">${escapeHtml([geo.city, geo.countryCode].filter(Boolean).join(", "))}</div>`
+                  : `<span class="muted">—</span>`
+              }
+            </td>
+            <td class="mono">
+              ${
+                isOn
+                  ? `<div>${escapeHtml(geo.timezone || "—")}</div><div class="muted" style="font-size:11.5px;">${escapeHtml(geo.locale || "—")}</div>`
+                  : `<span class="muted">—</span>`
+              }
+            </td>
+            <td class="mono num">
+              ${isOn ? `<div>${metrics.totalTunnels || 0} tunnels</div><div class="muted" style="font-size:11.5px;">${formatBytes(totalBytes)}</div>` : `<span class="muted">—</span>`}
+            </td>
+            <td>
+              <div class="btn-row" style="justify-content:flex-end; flex-wrap:nowrap;">
+                ${
+                  isOn
+                    ? `<button class="btn btn-xs btn-primary" data-prof-action="launch" data-id="${escapeHtml(p.id)}" title="Mở/Hiện trình duyệt">${ICONS.browser}<span>Browser</span></button>
+                       <a href="/__proxy/check?profileId=${encodeURIComponent(p.id)}" target="_blank" class="btn btn-xs btn-secondary" title="Kiểm tra rò rỉ">${ICONS.shield}</a>
+                       <button class="btn btn-xs btn-danger-outline" data-prof-action="deactivate" data-id="${escapeHtml(p.id)}">${ICONS.stop}<span>Tắt</span></button>`
+                    : `<button class="btn btn-xs btn-primary" data-prof-action="activate" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? '<span class="spinner"></span>' : ICONS.play}<span>Bật</span></button>`
+                }
+                ${renderOverflowMenu(p, isOn, displayPort)}
+              </div>
+            </td>
+          </tr>
+        `;
+      })
+      .join("");
+
+    container.innerHTML = `
+      <div class="card profiles-table-wrap">
+        <table class="profiles-table">
+          <thead>
+            <tr>
+              <th style="width:92px;">Trạng thái</th>
+              <th>Profile &amp; Upstream</th>
+              <th style="width:110px;">Port Browser</th>
+              <th>Exit IP &amp; Vị trí</th>
+              <th>Timezone / Lang</th>
+              <th style="width:115px;">Traffic</th>
+              <th style="text-align:right; width:210px;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
   }
 
   // =========================================================================
-  // EXISTING STATS, ROUTES, TRAFFIC, TESTER, SETTINGS
+  // STATS, ROUTES, TRAFFIC, TESTER, SETTINGS
   // =========================================================================
   function updateStats(stats) {
     if (!stats) return;
@@ -361,43 +598,36 @@
     }
 
     container.innerHTML = routes
-      .map((r) => {
-        const reqHeaderCount = Object.keys(r.requestHeaders || {}).length;
-        const resHeaderCount = Object.keys(r.responseHeaders || {}).length;
-        return `
-          <div class="card route-card ${r.enabled ? "" : "disabled"}">
-            <div class="route-card-top">
-              <div>
-                <div class="route-name">${escapeHtml(r.name)}</div>
-                <div class="muted mono" style="font-size:11.5px;">ID: ${escapeHtml(r.id)}</div>
-              </div>
-              <label class="switch" title="${r.enabled ? "Đang bật" : "Đang tắt"}">
-                <input type="checkbox" ${r.enabled ? "checked" : ""} data-action="toggle" data-id="${escapeHtml(r.id)}">
-                <span class="slider"></span>
-              </label>
+      .map((r) => `
+        <div class="card route-card ${r.enabled ? "" : "disabled"}">
+          <div class="route-card-top">
+            <div>
+              <div class="route-name">${escapeHtml(r.name)}</div>
+              <div class="muted mono" style="font-size:11px;">ID: ${escapeHtml(r.id)}</div>
             </div>
-            <div class="route-mapping mono">
-              <span class="route-prefix">${escapeHtml(r.pathPrefix)}</span>
-              <span class="route-arrow">&rarr;</span>
-              <span class="route-target">${escapeHtml(r.targetUrl)}</span>
-            </div>
-            <div class="route-chips">
-              <span class="chip ${r.stripPrefix ? "chip-on" : ""}">Strip Prefix: ${r.stripPrefix ? "ON" : "OFF"}</span>
-              <span class="chip ${r.enableCors ? "chip-on" : ""}">CORS: ${r.enableCors ? "AUTO" : "OFF"}</span>
-              ${r.insecureSsl ? `<span class="chip chip-warn">Self-Signed SSL</span>` : ""}
-              ${r.followRedirects ? `<span class="chip chip-on">Follow 3xx</span>` : ""}
-              <span class="chip">Timeout: ${r.timeoutMs}ms</span>
-              ${reqHeaderCount ? `<span class="chip">+${reqHeaderCount} Req Header</span>` : ""}
-              ${resHeaderCount ? `<span class="chip">+${resHeaderCount} Res Header</span>` : ""}
-            </div>
-            <div class="route-actions">
-              <button class="btn btn-sm btn-secondary" data-action="test" data-id="${escapeHtml(r.id)}">Thử gọi</button>
-              <button class="btn btn-sm btn-secondary" data-action="edit" data-id="${escapeHtml(r.id)}">Sửa</button>
-              <button class="btn btn-sm btn-danger-outline" data-action="delete" data-id="${escapeHtml(r.id)}">Xóa</button>
-            </div>
+            <label class="switch">
+              <input type="checkbox" ${r.enabled ? "checked" : ""} data-action="toggle" data-id="${escapeHtml(r.id)}">
+              <span class="slider"></span>
+            </label>
           </div>
-        `;
-      })
+          <div class="route-mapping mono">
+            <span class="route-prefix">${escapeHtml(r.pathPrefix)}</span>
+            <span class="route-arrow">&rarr;</span>
+            <span class="route-target">${escapeHtml(r.targetUrl)}</span>
+          </div>
+          <div class="power-badges">
+            <span class="chip ${r.stripPrefix ? "chip-on" : ""}">Strip Prefix: ${r.stripPrefix ? "ON" : "OFF"}</span>
+            <span class="chip ${r.enableCors ? "chip-on" : ""}">CORS: ${r.enableCors ? "AUTO" : "OFF"}</span>
+            ${r.insecureSsl ? `<span class="chip chip-warn">Self-Signed SSL</span>` : ""}
+            <span class="chip">Timeout: ${r.timeoutMs}ms</span>
+          </div>
+          <div class="route-actions">
+            <button class="btn btn-sm btn-secondary" data-action="test" data-id="${escapeHtml(r.id)}">Thử gọi</button>
+            <button class="btn btn-sm btn-secondary" data-action="edit" data-id="${escapeHtml(r.id)}">Sửa</button>
+            <button class="btn btn-sm btn-danger-outline" data-action="delete" data-id="${escapeHtml(r.id)}">Xóa</button>
+          </div>
+        </div>
+      `)
       .join("");
   }
 
@@ -412,8 +642,7 @@
   }
 
   function renderQuickRouteChips(routes) {
-    const box = $("quickRouteChips");
-    box.innerHTML = routes
+    $("quickRouteChips").innerHTML = routes
       .filter((r) => r.enabled)
       .map((r) => {
         const samplePath = r.pathPrefix === "/" ? "/" : `${r.pathPrefix}/`;
@@ -471,7 +700,7 @@
     if (!filtered.length) {
       tbody.innerHTML = `<tr class="empty-row"><td colspan="7">${
         state.logs.length === 0
-          ? 'Chưa có request nào đi qua Proxy. Hãy bật One-Click Proxy hoặc thử gọi Reverse Proxy để xem log realtime!'
+          ? 'Chưa có request nào đi qua Proxy. Hãy bật 1 Proxy hoặc thử gọi Reverse Proxy để xem log realtime!'
           : 'Không có log nào khớp bộ lọc hiện tại.'
       }</td></tr>`;
       return;
@@ -489,8 +718,8 @@
             <td><span class="status-badge ${statusClass(entry.status)}">${escapeHtml(entry.status)}</span></td>
             <td class="path-cell" title="${escapeHtml(entry.routeName)}">${escapeHtml(entry.routeName)}${preflightTag}</td>
             <td class="mono path-cell" title="${escapeHtml(fullPath)}">${escapeHtml(fullPath)}</td>
-            <td class="mono" style="text-align:right;">${entry.durationMs} ms</td>
-            <td class="mono muted" style="text-align:right;">${formatBytes(entry.responseBytes)}</td>
+            <td class="mono num" style="text-align:right;">${entry.durationMs} ms</td>
+            <td class="mono muted num" style="text-align:right;">${formatBytes(entry.responseBytes)}</td>
           </tr>
         `;
       })
@@ -508,7 +737,6 @@
 
     $("inspectorEmpty").classList.add("hidden");
     $("inspectorContent").classList.remove("hidden");
-
     $("inspMethod").textContent = entry.method;
     $("inspMethod").className = "method-badge " + methodClass(entry.method);
     $("inspStatus").textContent = entry.status;
@@ -519,12 +747,8 @@
     $("inspRouteClient").textContent = `${entry.routeName} · Client ${entry.clientIp || "local"}`;
 
     const errBox = $("inspErrorBox");
-    if (entry.error) {
-      errBox.textContent = entry.error;
-      errBox.classList.remove("hidden");
-    } else {
-      errBox.classList.add("hidden");
-    }
+    if (entry.error) { errBox.textContent = entry.error; errBox.classList.remove("hidden"); }
+    else errBox.classList.add("hidden");
 
     $("inspResHeaders").innerHTML = renderKvMap(entry.responseHeaders);
     $("inspResSize").textContent = `(${formatBytes(entry.responseBytes)})`;
@@ -549,7 +773,18 @@
     return parts.join(" \\\n");
   }
 
-  // Modals
+  // =========================================================================
+  // MODALS
+  // =========================================================================
+  function openBulkModal() {
+    $("bulkFormError").classList.add("hidden");
+    $("bulkStartPort").value = state.bridge?.suggestedNextPort || 9090;
+    $("bulkTextarea").value = "";
+    $("bulkLineCount").textContent = "0 dòng hợp lệ";
+    $("bulkModal").classList.remove("hidden");
+    $("bulkTextarea").focus();
+  }
+
   function openRouteModal(route = null) {
     $("routeFormError").classList.add("hidden");
     $("routeModalTitle").textContent = route ? `Chỉnh sửa Route: ${route.name}` : "Thêm Route mới";
@@ -598,17 +833,26 @@
     $("geoModal").classList.remove("hidden");
   }
 
-  // SSE Connection
+  function closeAllModals() {
+    ["bulkModal", "profileModal", "geoModal", "routeModal"].forEach((id) => $(id).classList.add("hidden"));
+    if (!$("confirmModal").classList.contains("hidden")) resolveConfirm(false);
+  }
+
+  // =========================================================================
+  // SSE & NAVIGATION
+  // =========================================================================
   function connectSse() {
     if (state.eventSource) state.eventSource.close();
     const badge = $("sseStatus");
+    const dot = $("sseDot");
     const label = $("sseStatusText");
 
     const es = new EventSource(API + "/events");
     state.eventSource = es;
 
     es.addEventListener("connected", (ev) => {
-      badge.className = "sse-badge sse-connected";
+      badge.className = "sse-pill sse-connected";
+      dot.className = "status-dot dot-green";
       label.textContent = "Realtime";
       try {
         const data = JSON.parse(ev.data);
@@ -617,9 +861,7 @@
     });
 
     es.addEventListener("proxy_state", (ev) => {
-      try {
-        renderBridgeState(JSON.parse(ev.data));
-      } catch (_) {}
+      try { renderBridgeState(JSON.parse(ev.data)); } catch (_) {}
     });
 
     es.addEventListener("traffic", (ev) => {
@@ -656,65 +898,31 @@
     });
 
     es.onerror = () => {
-      badge.className = "sse-badge sse-connecting";
-      label.textContent = "Đang kết nối lại...";
+      badge.className = "sse-pill sse-connecting";
+      dot.className = "status-dot dot-amber";
+      label.textContent = "Kết nối lại...";
     };
   }
 
   function switchTab(name) {
-    document.querySelectorAll(".tab").forEach((btn) => {
+    document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
       const active = btn.dataset.tab === name;
       btn.classList.toggle("active", active);
       btn.setAttribute("aria-selected", String(active));
+      if (active && btn.dataset.title) {
+        $("workspaceTitle").textContent = btn.dataset.title;
+      }
     });
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === "tab-" + name);
     });
+    $("sidebar").classList.remove("open");
+    $("sidebarBackdrop").classList.remove("open");
   }
 
-  async function executeQuickTest() {
-    const method = $("testMethod").value;
-    let path = $("testPath").value.trim();
-    if (!path) return showToast("Vui lòng nhập đường dẫn local path", "err");
-    if (!path.startsWith("/")) path = "/" + path;
-
-    const headers = parseHeaderLines($("testHeaders").value);
-    const bodyText = $("testBody").value;
-    const opts = { method, headers };
-    if (!["GET", "HEAD", "OPTIONS"].includes(method) && bodyText.trim().length > 0) {
-      opts.body = bodyText;
-      if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
-        opts.headers["Content-Type"] = "application/json";
-      }
-    }
-
-    const btn = $("btnSendTest");
-    btn.disabled = true;
-    btn.textContent = "Đang gửi...";
-    const t0 = performance.now();
-    try {
-      const res = await fetch(path, opts);
-      const elapsed = Math.round(performance.now() - t0);
-      const text = await res.text();
-      const resHeaders = {};
-      res.headers.forEach((v, k) => { resHeaders[k] = v; });
-      $("testResultMeta").innerHTML = `
-        <span class="status-badge ${statusClass(res.status)}">${res.status}</span>
-        <span class="mono muted">${elapsed} ms · ${formatBytes(new Blob([text]).size)}</span>
-      `;
-      $("testResHeaders").innerHTML = renderKvMap(resHeaders);
-      $("testResBody").textContent = formatBodyPretty(text);
-    } catch (err) {
-      $("testResultMeta").innerHTML = `<span class="status-badge s-5xx">ERR</span>`;
-      $("testResHeaders").innerHTML = `<span class="muted">—</span>`;
-      $("testResBody").textContent = "Lỗi kết nối: " + err.message;
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "Gửi Request";
-    }
-  }
-
-  // Bridge actions (per profileId + localPort!)
+  // =========================================================================
+  // BRIDGE ACTIONS
+  // =========================================================================
   async function activateBridge(payload) {
     try {
       const next = await apiJson("/bridge/activate", {
@@ -767,27 +975,169 @@
     }
   }
 
+  async function executeQuickTest() {
+    const method = $("testMethod").value;
+    let path = $("testPath").value.trim();
+    if (!path) return showToast("Vui lòng nhập đường dẫn local path", "err");
+    if (!path.startsWith("/")) path = "/" + path;
+
+    const headers = parseHeaderLines($("testHeaders").value);
+    const bodyText = $("testBody").value;
+    const opts = { method, headers };
+    if (!["GET", "HEAD", "OPTIONS"].includes(method) && bodyText.trim().length > 0) {
+      opts.body = bodyText;
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+        opts.headers["Content-Type"] = "application/json";
+      }
+    }
+
+    const btn = $("btnSendTest");
+    btn.disabled = true;
+    btn.textContent = "Đang gửi...";
+    const t0 = performance.now();
+    try {
+      const res = await fetch(path, opts);
+      const elapsed = Math.round(performance.now() - t0);
+      const text = await res.text();
+      const resHeaders = {};
+      res.headers.forEach((v, k) => { resHeaders[k] = v; });
+      $("testResultMeta").innerHTML = `<span class="status-badge ${statusClass(res.status)}">${res.status}</span><span class="mono muted">${elapsed} ms · ${formatBytes(new Blob([text]).size)}</span>`;
+      $("testResHeaders").innerHTML = renderKvMap(resHeaders);
+      $("testResBody").textContent = formatBodyPretty(text);
+    } catch (err) {
+      $("testResultMeta").innerHTML = `<span class="status-badge s-5xx">ERR</span>`;
+      $("testResHeaders").innerHTML = `<span class="muted">—</span>`;
+      $("testResBody").textContent = "Lỗi kết nối: " + err.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Gửi Request";
+    }
+  }
+
+  // =========================================================================
+  // EVENT WIRING
+  // =========================================================================
   function bindEvents() {
-    document.querySelectorAll(".tab").forEach((btn) => {
+    // Sidebar navigation & mobile drawer
+    document.querySelectorAll(".nav-item[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     });
 
-    document.querySelectorAll(".subtab").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const target = btn.dataset.subtab;
-        document.querySelectorAll(".subtab").forEach((b) => b.classList.toggle("active", b === btn));
-        document.querySelectorAll(".subtab-pane").forEach((p) => p.classList.toggle("active", p.id === "subtab-" + target));
-      });
+    $("btnMobileMenu").addEventListener("click", () => {
+      $("sidebar").classList.toggle("open");
+      $("sidebarBackdrop").classList.toggle("open");
+    });
+    $("sidebarBackdrop").addEventListener("click", () => {
+      $("sidebar").classList.remove("open");
+      $("sidebarBackdrop").classList.remove("open");
     });
 
-    $("btnCopyOrigin").addEventListener("click", () => {
-      navigator.clipboard.writeText(window.location.origin);
-      showToast("Đã copy địa chỉ Dashboard: " + window.location.origin, "ok");
+    // Dark / Light mode toggle
+    $("btnThemeToggle").addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "dark" ? "light" : "dark");
     });
 
+    // Custom Confirm Modal events
+    $("btnConfirmOk").addEventListener("click", () => resolveConfirm(true));
+    $("btnConfirmCancel").addEventListener("click", () => resolveConfirm(false));
+    $("btnCloseConfirm").addEventListener("click", () => resolveConfirm(false));
+
+    // Global keyboard shortcuts ('/' search, 'Escape' close modals/menus)
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeAllModals();
+        if (state.openMenuId) {
+          state.openMenuId = null;
+          renderProfilesList();
+        }
+      } else if (e.key === "/" && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
+        e.preventDefault();
+        $("profileSearch").focus();
+      }
+    });
+
+    // Close ⋯ dropdown menu on outside click + global click-to-copy
+    document.addEventListener("click", (e) => {
+      const copyEl = e.target.closest("[data-copy]");
+      if (copyEl) {
+        copyText(copyEl.dataset.copy, copyEl.dataset.copyLabel || "Đã copy");
+        return;
+      }
+      if (state.openMenuId && !e.target.closest(".menu-anchor")) {
+        state.openMenuId = null;
+        renderProfilesList();
+      }
+    });
+
+    // Profile Search, Filter & View Switcher
+    $("profileSearch").addEventListener("input", (e) => {
+      state.profileSearch = e.target.value.trim();
+      renderProfilesList();
+    });
+
+    $("profileStatusFilter").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-pfilter]");
+      if (!btn) return;
+      state.profileFilter = btn.dataset.pfilter;
+      $("profileStatusFilter").querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      renderProfilesList();
+    });
+
+    $("viewModeToggle").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-view]");
+      if (!btn) return;
+      state.viewMode = btn.dataset.view;
+      localStorage.setItem("proxy_local_view", state.viewMode);
+      $("viewModeToggle").querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      renderProfilesList();
+    });
+
+    // Sync initial view toggle highlight
+    $("viewModeToggle").querySelectorAll(".seg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.view === state.viewMode);
+    });
+
+    $("btnCopyOrigin").addEventListener("click", () => copyText(window.location.origin, "Đã copy địa chỉ Dashboard"));
     $("btnStopAllProxies").addEventListener("click", () => deactivateBridge(""));
 
-    // Quick-paste 1-click connect & test
+    // Bulk Import Modal
+    $("btnBulkImport").addEventListener("click", openBulkModal);
+    $("btnCloseBulkModal").addEventListener("click", () => $("bulkModal").classList.add("hidden"));
+    $("btnCancelBulkModal").addEventListener("click", () => $("bulkModal").classList.add("hidden"));
+    $("bulkTextarea").addEventListener("input", () => {
+      const lines = $("bulkTextarea").value.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("//"));
+      $("bulkLineCount").textContent = `${lines.length} dòng`;
+    });
+    $("bulkForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = $("bulkFormError");
+      errEl.classList.add("hidden");
+      const text = $("bulkTextarea").value;
+      const startPort = Number($("bulkStartPort").value) || 0;
+      const protocol = $("bulkProto").value;
+      const btn = $("btnSubmitBulk");
+      btn.disabled = true;
+      btn.innerHTML = '<span class="spinner"></span><span>Đang import...</span>';
+      try {
+        const res = await apiJson("/bridge/profiles/bulk", {
+          method: "POST",
+          body: JSON.stringify({ text, protocol, startPort })
+        });
+        if (res.state) renderBridgeState(res.state);
+        $("bulkModal").classList.add("hidden");
+        const msg = `Đã thêm ${res.addedCount} proxy` + (res.errorCount ? ` (${res.errorCount} dòng lỗi định dạng)` : "");
+        showToast(msg, res.addedCount > 0 ? "ok" : "err");
+      } catch (err) {
+        errEl.textContent = err.message;
+        errEl.classList.remove("hidden");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Import tất cả";
+      }
+    });
+
+    // Quick-paste 1-line connect & test
     $("btnQuickActivate").addEventListener("click", async () => {
       const raw = $("quickProxyStr").value.trim();
       if (!raw) return showToast("Hãy dán chuỗi proxy dạng host:port:user:pass", "err");
@@ -816,23 +1166,22 @@
           body: JSON.stringify({ raw, protocol: $("quickProxyProto").value })
         });
         const g = res.geo;
-        box.innerHTML = `<strong style="color:#22c55e;">OK (${res.detectedProtocol}, ${res.latencyMs}ms)</strong> · IP: <strong>${escapeHtml(g.ip)}</strong> · ${escapeHtml(g.city)}, ${escapeHtml(g.country)} (${escapeHtml(g.countryCode)}) · TZ: ${escapeHtml(g.timezone)} · Lang: ${escapeHtml(g.locale)} · GPS: ${Number(g.latitude).toFixed(4)}, ${Number(g.longitude).toFixed(4)}`;
+        box.innerHTML = `<strong style="color:var(--green);">OK (${res.detectedProtocol}, ${res.latencyMs}ms)</strong> · ${countryCodeToFlag(g.countryCode)} <strong>${escapeHtml(g.ip)}</strong> · ${escapeHtml(g.city)}, ${escapeHtml(g.countryCode)} · TZ: ${escapeHtml(g.timezone)} · Lang: ${escapeHtml(g.locale)}`;
       } catch (err) {
-        box.innerHTML = `<strong style="color:#ef4444;">LỖI:</strong> ${escapeHtml(err.message)}`;
+        box.innerHTML = `<strong style="color:var(--red);">LỖI:</strong> ${escapeHtml(err.message)}`;
       }
     });
 
-    // Global anti-leak settings
+    // Shared anti-leak settings
     ["selWebrtcMode", "optSyncSysProxy", "optAutoLaunchBrowser", "optKillSwitch", "optSpoofTz", "optSpoofLang", "optSpoofGps", "optAutoReload"].forEach((id) => {
       $(id).addEventListener("change", saveBridgeSettings);
     });
     $("btnSaveBypass").addEventListener("click", saveBridgeSettings);
 
-    // Profiles CRUD & Per-Card Inline Actions
+    // Profile Modal
     $("btnAddProfile").addEventListener("click", () => openProfileModal(null));
     $("btnCloseProfileModal").addEventListener("click", () => $("profileModal").classList.add("hidden"));
     $("btnCancelProfileModal").addEventListener("click", () => $("profileModal").classList.add("hidden"));
-
     $("profRaw").addEventListener("input", (e) => {
       const raw = e.target.value.trim();
       if (!raw) return;
@@ -847,7 +1196,6 @@
         if (!$("profName").value.trim()) $("profName").value = `Proxy ${parts[0]}`;
       }
     });
-
     $("profileForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       const errEl = $("profileFormError");
@@ -876,14 +1224,22 @@
       }
     });
 
-    $("profilesGrid").addEventListener("input", (e) => {
+    // Profiles container event delegation (both Card View and Table View!)
+    $("profilesContainer").addEventListener("input", (e) => {
       const inp = e.target.closest("input[data-port-input]");
-      if (inp) {
-        state.portDrafts[inp.dataset.portInput] = inp.value;
-      }
+      if (inp) state.portDrafts[inp.dataset.portInput] = inp.value;
     });
 
-    $("profilesGrid").addEventListener("click", async (e) => {
+    $("profilesContainer").addEventListener("click", async (e) => {
+      const menuBtn = e.target.closest("[data-toggle-menu]");
+      if (menuBtn) {
+        e.stopPropagation();
+        const mid = menuBtn.dataset.toggleMenu;
+        state.openMenuId = state.openMenuId === mid ? null : mid;
+        renderProfilesList();
+        return;
+      }
+
       const btn = e.target.closest("[data-prof-action]");
       if (!btn) return;
       const action = btn.dataset.profAction;
@@ -891,7 +1247,13 @@
       const prof = (state.bridge?.profiles || []).find((p) => p.id === id);
       if (!prof) return;
 
-      const cardPortInput = $("profilesGrid").querySelector(`input[data-port-input="${CSS.escape(id)}"]`);
+      // Close overflow menu right after picking an action
+      if (state.openMenuId) {
+        state.openMenuId = null;
+        renderProfilesList();
+      }
+
+      const cardPortInput = $("profilesContainer").querySelector(`input[data-port-input="${CSS.escape(id)}"]`);
       const enteredPort = cardPortInput ? Number(cardPortInput.value) : (state.bridge?.sessions?.[id]?.bridgePort || prof.localPort);
 
       if (action === "activate") {
@@ -902,7 +1264,6 @@
       } else if (action === "deactivate") {
         await deactivateBridge(id);
       } else if (action === "launch") {
-        btn.disabled = true;
         try {
           const next = await apiJson("/bridge/launch-browser", {
             method: "POST",
@@ -912,30 +1273,31 @@
           showToast(`Đã mở/hiện cửa sổ trình duyệt cổng :${enteredPort}`, "ok");
         } catch (err) {
           showToast("Lỗi mở trình duyệt: " + err.message, "err");
-        } finally {
-          btn.disabled = false;
         }
+      } else if (action === "copy-bridge") {
+        copyText(`127.0.0.1:${enteredPort}`, "Đã copy Local Bridge");
       } else if (action === "refresh-geo") {
-        btn.disabled = true;
-        const orig = btn.textContent;
-        btn.textContent = "Đang quét...";
+        showToast("Đang quét lại GeoIP qua proxy...", "info");
         try {
           const next = await apiJson("/bridge/refresh-geo", {
             method: "POST",
             body: JSON.stringify({ profileId: id })
           });
           renderBridgeState(next);
-          showToast("Đã cập nhật lại GeoIP cho port này!", "ok");
+          showToast(`Đã cập nhật GeoIP: ${next.geo?.ip || ""}`, "ok");
         } catch (err) {
           showToast("Lỗi quét GeoIP: " + err.message, "err");
-        } finally {
-          btn.disabled = false;
-          btn.textContent = orig;
         }
       } else if (action === "manual-geo") {
         openGeoModal(id);
       } else if (action === "reset-cache") {
-        if (!confirm(`Đóng trình duyệt cổng :${enteredPort} và xóa sạch cookie/cache riêng tại out/browser-profiles/port-${enteredPort}?`)) return;
+        const ok = await showConfirm(
+          `Xóa Cache riêng của Port :${enteredPort}?`,
+          `Trình duyệt cổng :${enteredPort} sẽ đóng lại và xóa toàn bộ cookie/cache trong out/browser-profiles/port-${enteredPort}. Các port khác không bị ảnh hưởng.`,
+          "Xóa Cache",
+          true
+        );
+        if (!ok) return;
         try {
           const next = await apiJson("/bridge/reset-profile", {
             method: "POST",
@@ -949,34 +1311,36 @@
       } else if (action === "edit") {
         openProfileModal(prof);
       } else if (action === "delete") {
-        if (!confirm(`Xóa profile "${prof.name}"?`)) return;
+        const ok = await showConfirm(
+          `Xóa Profile "${prof.name}"?`,
+          `Profile (${prof.host}:${prof.port}) sẽ bị xóa khỏi danh sách. Nếu đang chạy, phiên proxy này sẽ tự tắt.`,
+          "Xóa Profile",
+          true
+        );
+        if (!ok) return;
         try {
           const res = await apiJson("/bridge/profiles/" + encodeURIComponent(id), { method: "DELETE" });
           if (res.state) renderBridgeState(res.state);
-          showToast("Đã xóa profile", "ok");
+          showToast(`Đã xóa profile "${prof.name}"`, "ok");
         } catch (err) {
           showToast("Lỗi xóa profile: " + err.message, "err");
         }
       } else if (action === "test") {
-        btn.disabled = true;
-        btn.textContent = "Đang test...";
+        showToast(`Đang test kết nối tới ${prof.host}:${prof.port}...`, "info");
         try {
           const res = await apiJson("/bridge/test", {
             method: "POST",
             body: JSON.stringify({ profileId: id })
           });
           const g = res.geo;
-          showToast(`OK (${res.detectedProtocol}, ${res.latencyMs}ms): ${g.ip} — ${g.city}, ${g.countryCode} (${g.timezone})`, "ok");
+          showToast(`OK (${res.detectedProtocol}, ${res.latencyMs}ms): ${countryCodeToFlag(g.countryCode)} ${g.ip} — ${g.city}, ${g.countryCode} (${g.timezone})`, "ok");
         } catch (err) {
           showToast("Test thất bại: " + err.message, "err");
-        } finally {
-          btn.disabled = false;
-          btn.textContent = "Test GeoIP";
         }
       }
     });
 
-    // Manual GeoIP override modal (per profileId)
+    // GeoIP override modal
     $("btnCloseGeoModal").addEventListener("click", () => $("geoModal").classList.add("hidden"));
     $("btnCancelGeoModal").addEventListener("click", () => $("geoModal").classList.add("hidden"));
     $("geoForm").addEventListener("submit", async (e) => {
@@ -1002,7 +1366,14 @@
       }
     });
 
-    // Traffic filters & inspector
+    // Subtabs & Traffic inspector
+    document.querySelectorAll(".subtab").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.subtab;
+        document.querySelectorAll(".subtab").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".subtab-pane").forEach((p) => p.classList.toggle("active", p.id === "subtab-" + target));
+      });
+    });
     $("filterSearch").addEventListener("input", (e) => { state.filters.search = e.target.value.trim(); renderTrafficTable(); });
     $("filterMethod").addEventListener("change", (e) => { state.filters.method = e.target.value; renderTrafficTable(); });
     $("filterStatus").addEventListener("change", (e) => { state.filters.status = e.target.value; renderTrafficTable(); });
@@ -1038,15 +1409,15 @@
 
     $("btnCopyCurl").addEventListener("click", () => {
       const entry = state.logs.find((l) => l.id === state.selectedLogId);
-      if (entry) { navigator.clipboard.writeText(buildCurl(entry)); showToast("Đã copy lệnh cURL", "ok"); }
+      if (entry) copyText(buildCurl(entry), "Đã copy cURL");
     });
     $("btnCopyResBody").addEventListener("click", () => {
       const entry = state.logs.find((l) => l.id === state.selectedLogId);
-      if (entry) { navigator.clipboard.writeText(entry.responseBodyPreview || ""); showToast("Đã copy Response Body", "ok"); }
+      if (entry) copyText(entry.responseBodyPreview || "", "Đã copy Response Body");
     });
     $("btnCopyReqBody").addEventListener("click", () => {
       const entry = state.logs.find((l) => l.id === state.selectedLogId);
-      if (entry) { navigator.clipboard.writeText(entry.requestBodyPreview || ""); showToast("Đã copy Request Body", "ok"); }
+      if (entry) copyText(entry.requestBodyPreview || "", "Đã copy Request Body");
     });
     $("btnReplay").addEventListener("click", () => {
       const entry = state.logs.find((l) => l.id === state.selectedLogId);
@@ -1076,7 +1447,8 @@
         $("testPath").value = route.pathPrefix === "/" ? "/" : route.pathPrefix + "/";
         switchTab("tester");
       } else if (action === "delete") {
-        if (!confirm(`Xóa route "${route.name}"?`)) return;
+        const ok = await showConfirm(`Xóa Reverse Proxy Route "${route.name}"?`, `Route ${route.pathPrefix} → ${route.targetUrl} sẽ bị xóa khỏi config/routes.json.`, "Xóa Route", true);
+        if (!ok) return;
         try {
           await apiJson("/routes/" + encodeURIComponent(id), { method: "DELETE" });
           showToast(`Đã xóa route "${route.name}"`, "ok");
@@ -1144,7 +1516,7 @@
       catch (e) { showToast("JSON không hợp lệ: " + e.message, "err"); }
     });
 
-    // Settings
+    // Settings & JSON
     $("settingsForm").addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -1161,7 +1533,7 @@
         showToast("Lỗi lưu cài đặt: " + err.message, "err");
       }
     });
-    $("btnCopyJson").addEventListener("click", () => { navigator.clipboard.writeText($("routesJsonEditor").value); showToast("Đã copy JSON", "ok"); });
+    $("btnCopyJson").addEventListener("click", () => copyText($("routesJsonEditor").value, "Đã copy JSON"));
     $("btnExportJson").addEventListener("click", () => {
       const blob = new Blob([$("routesJsonEditor").value], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -1181,6 +1553,7 @@
   }
 
   async function init() {
+    applyTheme(localStorage.getItem("proxy_local_theme") || "dark");
     $("proxyOriginText").textContent = window.location.origin;
     bindEvents();
     try {
