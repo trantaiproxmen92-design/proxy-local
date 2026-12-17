@@ -242,7 +242,21 @@ public final class ProxyEndToEndTest {
                     HttpResponse.BodyHandlers.ofString());
             assertEquals(200, checkHtml.statusCode(), "leak check HTML 200");
             assertTrue(checkHtml.body().contains("WebRTC") && checkHtml.body().contains("scoreRingArc"), "leak check v2.0 HTML content");
-            pass("Dashboard UI & /__proxy/check serving");
+
+            HttpResponse<byte[]> favIco = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/favicon.ico")).GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray());
+            assertEquals(200, favIco.statusCode(), "/favicon.ico 200");
+            assertEquals("image/x-icon", favIco.headers().firstValue("Content-Type").orElse(""), "/favicon.ico Content-Type");
+            assertTrue(favIco.body().length > 100 && favIco.body()[0] == 0 && favIco.body()[1] == 0 && favIco.body()[2] == 1 && favIco.body()[3] == 0,
+                    "/favicon.ico valid ICO header");
+
+            HttpResponse<String> favSvg = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/favicon.svg")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, favSvg.statusCode(), "/__proxy/favicon.svg 200");
+            assertTrue(favSvg.body().contains("<svg"), "favicon.svg content");
+            pass("Dashboard UI, /favicon.ico & /__proxy/check serving");
 
             // B. Bridge API state, multi-profile auto-distinct ports, extension heartbeat & runtime-config.js write
             HttpResponse<String> addProfRes = client.send(

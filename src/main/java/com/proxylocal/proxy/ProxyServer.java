@@ -89,8 +89,10 @@ public final class ProxyServer {
         });
         this.httpServer.setExecutor(executor);
 
+        DashboardHandler dashboardHandler = new DashboardHandler();
         httpServer.createContext("/__proxy/api", new AdminApiHandler(configStore, logHub, bridgeController, bindHost, boundPort));
-        httpServer.createContext("/__proxy", new DashboardHandler());
+        httpServer.createContext("/__proxy", dashboardHandler);
+        httpServer.createContext("/favicon.ico", dashboardHandler);
         httpServer.createContext("/", new ReverseProxyHandler(configStore, logHub));
     }
 

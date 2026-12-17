@@ -43,9 +43,14 @@ public final class DashboardHandler implements HttpHandler {
             return;
         }
 
-        String relative = rawPath.startsWith(PREFIX + "/")
-                ? rawPath.substring((PREFIX + "/").length())
-                : "";
+        String relative;
+        if ("/favicon.ico".equals(rawPath)) {
+            relative = "favicon.ico";
+        } else {
+            relative = rawPath.startsWith(PREFIX + "/")
+                    ? rawPath.substring((PREFIX + "/").length())
+                    : "";
+        }
         if (relative.isEmpty()) {
             relative = "index.html";
         } else if ("check".equals(relative) || "check/".equals(relative)) {
@@ -64,7 +69,8 @@ public final class DashboardHandler implements HttpHandler {
         }
 
         exchange.getResponseHeaders().set("Content-Type", resolveContentType(relative));
-        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        boolean isIcon = relative.endsWith(".ico") || relative.endsWith(".svg");
+        exchange.getResponseHeaders().set("Cache-Control", isIcon ? "public, max-age=86400" : "no-cache");
 
         if ("HEAD".equalsIgnoreCase(method)) {
             exchange.sendResponseHeaders(200, -1);
