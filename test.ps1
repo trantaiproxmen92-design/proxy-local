@@ -1,15 +1,23 @@
 $ErrorActionPreference = "Stop"
 
 function Resolve-JdkBin {
-    if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\javac.exe"))) {
+    if ($env:JAVA_HOME -and
+        (Test-Path (Join-Path $env:JAVA_HOME "bin\javac.exe")) -and
+        (Test-Path (Join-Path $env:JAVA_HOME "bin\jar.exe"))) {
         return (Join-Path $env:JAVA_HOME "bin")
     }
     $cmd = Get-Command javac -ErrorAction SilentlyContinue
     if ($cmd) {
-        return (Split-Path $cmd.Source -Parent)
+        $dir = Split-Path $cmd.Source -Parent
+        if (Test-Path (Join-Path $dir "jar.exe")) {
+            return $dir
+        }
     }
     $candidates = Get-ChildItem "C:\Program Files\Java" -Directory -ErrorAction SilentlyContinue |
-        Where-Object { Test-Path (Join-Path $_.FullName "bin\javac.exe") } |
+        Where-Object {
+            (Test-Path (Join-Path $_.FullName "bin\javac.exe")) -and
+            (Test-Path (Join-Path $_.FullName "bin\jar.exe"))
+        } |
         Sort-Object Name -Descending
     if ($candidates) {
         return (Join-Path $candidates[0].FullName "bin")

@@ -165,6 +165,8 @@ public final class AdminApiHandler implements HttpHandler {
             }
 
             sendJson(exchange, 404, Map.of("error", "API endpoint not found: " + subPath));
+        } catch (ProxyBridgeController.GatekeeperBlockedException blocked) {
+            sendJson(exchange, 409, blocked.toErrorPayload());
         } catch (IllegalArgumentException | IllegalStateException e) {
             sendJson(exchange, 400, Map.of("error", e.getMessage()));
         } catch (IOException e) {
@@ -214,6 +216,8 @@ public final class AdminApiHandler implements HttpHandler {
             String raw = JsonCodec.asString(body, "raw", "");
             int reqBridgePort = JsonCodec.asInt(body, "bridgePort", 0);
             int reqCdpPort = JsonCodec.asInt(body, "cdpPort", 0);
+            boolean force = JsonCodec.asBoolean(body, "force", false);
+            boolean autoFailover = JsonCodec.asBoolean(body, "autoFailover", false);
             Integer bridgePortOpt = reqBridgePort > 0 ? reqBridgePort : null;
             Integer cdpPortOpt = reqCdpPort > 0 ? reqCdpPort : null;
 
@@ -222,9 +226,17 @@ public final class AdminApiHandler implements HttpHandler {
                 String name = JsonCodec.asString(body, "name", "");
                 String proto = JsonCodec.asString(body, "protocol", "AUTO");
                 boolean save = JsonCodec.asBoolean(body, "save", true);
-                snapshot = bridgeController.activateQuick(raw, name, proto, save, bridgePortOpt, cdpPortOpt);
+                String browserEngine = JsonCodec.asString(body, "browserEngine", null);
+                String customBrowserPath = JsonCodec.asString(body, "customBrowserPath", null);
+                String cdpMode = JsonCodec.asString(body, "cdpMode", null);
+                Boolean fpNoise = body.containsKey("fingerprintNoise") ? JsonCodec.asBoolean(body, "fingerprintNoise", false) : null;
+                String fpSeed = JsonCodec.asString(body, "fingerprintSeed", null);
+                String winSize = JsonCodec.asString(body, "windowSize", null);
+                snapshot = bridgeController.activateQuick(
+                        raw, name, proto, save, bridgePortOpt, cdpPortOpt,
+                        browserEngine, customBrowserPath, cdpMode, fpNoise, fpSeed, winSize, force, autoFailover);
             } else if (!profileId.isBlank()) {
-                snapshot = bridgeController.activateByProfileId(profileId, bridgePortOpt, cdpPortOpt);
+                snapshot = bridgeController.activateByProfileId(profileId, bridgePortOpt, cdpPortOpt, force, autoFailover);
             } else {
                 String fallbackId = bridgeController.getProfileStore().getLastSelectedProfileId();
                 if (fallbackId == null || fallbackId.isBlank()) {
@@ -234,9 +246,107 @@ public final class AdminApiHandler implements HttpHandler {
                     }
                     fallbackId = all.get(0).getId();
                 }
-                snapshot = bridgeController.activateByProfileId(fallbackId, bridgePortOpt, cdpPortOpt);
+                snapshot = bridgeController.activateByProfileId(fallbackId, bridgePortOpt, cdpPortOpt, force, autoFailover);
             }
             sendJson(exchange, 200, snapshot);
+            return;
+        }
+
+        if ("/failover".equals(path) && "POST".equalsIgnoreCase(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            String profileId = JsonCodec.asString(body, "profileId", "");
+            boolean sameCountryOnly = JsonCodec.asBoolean(body, "sameCountryOnly", false);
+            String standbyProfileId = JsonCodec.asString(body, "standbyProfileId", null);
+            String reason = JsonCodec.asString(body, "reason", "Đổi proxy dự phòng sạch");
+            sendJson(exchange, 200, bridgeController.failoverSession(profileId, sameCountryOnly, standbyProfileId, reason, false));
+            return;
+        }
+
+        if ("/standby".equals(path) && "GET".equalsIgnoreCase(method)) {
+            String excludeId = parseQueryString(query, "excludeProfileId");
+            String requiredCountry = parseQueryString(query, "country");
+            boolean sameCountryOnly = "true".equalsIgnoreCase(parseQueryString(query, "sameCountryOnly"));
+            sendJson(exchange, 200, Map.of(
+                    "candidates", bridgeController.listStandbyCandidates(excludeId, sameCountryOnly, requiredCountry)
+            ));
+            return;
+        }
+
+        if ("/scan/start".equals(path) && "POST".equalsIgnoreCase(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            List<String> lines = extractStringLines(body);
+            String proto = JsonCodec.asString(body, "protocol", "AUTO");
+            String mode = JsonCodec.asString(body, "gatekeeperMode", null);
+            String allowed = body.containsKey("allowedCountries") ? JsonCodec.asString(body, "allowedCountries", "") : null;
+            Integer maxLat = body.containsKey("maxLatencyMs") ? JsonCodec.asInt(body, "maxLatencyMs", 0) : null;
+            Integer conc = body.containsKey("concurrency") ? JsonCodec.asInt(body, "concurrency", 8) : null;
+            sendJson(exchange, 202, bridgeController.startRawLinesScan(lines, proto, mode, allowed, maxLat, conc));
+            return;
+        }
+
+        if ("/scan/latest".equals(path) && "GET".equalsIgnoreCase(method)) {
+            sendJson(exchange, 200, bridgeController.getLatestScanJob());
+            return;
+        }
+
+        if (path.startsWith("/scan/")) {
+            String tail = path.substring("/scan/".length());
+            if (tail.endsWith("/cancel") && "POST".equalsIgnoreCase(method)) {
+                String jobId = urlDecode(tail.substring(0, tail.length() - "/cancel".length()));
+                sendJson(exchange, 200, bridgeController.cancelScanJob(jobId));
+                return;
+            }
+            if (tail.endsWith("/import") && "POST".equalsIgnoreCase(method)) {
+                String jobId = urlDecode(tail.substring(0, tail.length() - "/import".length()));
+                Map<String, Object> body = readJsonBody(exchange);
+                boolean onlyPassed = JsonCodec.asBoolean(body, "onlyPassed", true);
+                int startPort = JsonCodec.asInt(body, "startPort", 0);
+                String mode = JsonCodec.asString(body, "gatekeeperMode", null);
+                String allowed = body.containsKey("allowedCountries") ? JsonCodec.asString(body, "allowedCountries", "") : null;
+                Integer maxLat = body.containsKey("maxLatencyMs") ? JsonCodec.asInt(body, "maxLatencyMs", 0) : null;
+                List<Integer> selectedIndices = new ArrayList<>();
+                if (body.get("indices") instanceof List<?> rawIdx) {
+                    for (Object o : rawIdx) {
+                        if (o instanceof Number n) selectedIndices.add(n.intValue());
+                    }
+                }
+                sendJson(exchange, 200, bridgeController.importFromScanJob(
+                        jobId, onlyPassed, selectedIndices, startPort, mode, allowed, maxLat));
+                return;
+            }
+            if (!tail.contains("/") && "GET".equalsIgnoreCase(method)) {
+                String jobId = urlDecode(tail);
+                sendJson(exchange, 200, bridgeController.getScanJob(jobId));
+                return;
+            }
+        }
+
+        if ("/profiles/rescan-all".equals(path) && "POST".equalsIgnoreCase(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            List<String> profileIds = new ArrayList<>();
+            if (body.get("profileIds") instanceof List<?> rawIds) {
+                for (Object o : rawIds) {
+                    if (o != null) profileIds.add(String.valueOf(o));
+                }
+            }
+            String mode = JsonCodec.asString(body, "gatekeeperMode", null);
+            String allowed = body.containsKey("allowedCountries") ? JsonCodec.asString(body, "allowedCountries", "") : null;
+            Integer maxLat = body.containsKey("maxLatencyMs") ? JsonCodec.asInt(body, "maxLatencyMs", 0) : null;
+            Integer conc = body.containsKey("concurrency") ? JsonCodec.asInt(body, "concurrency", 8) : null;
+            sendJson(exchange, 202, bridgeController.startRescanSavedProfiles(profileIds, mode, allowed, maxLat, conc));
+            return;
+        }
+
+        if ("/profiles/prune".equals(path) && "POST".equalsIgnoreCase(method)) {
+            Map<String, Object> body = readJsonBody(exchange);
+            String mode = JsonCodec.asString(body, "mode", "dead_and_bad");
+            List<String> ids = new ArrayList<>();
+            if (body.get("ids") instanceof List<?> rawIds) {
+                for (Object o : rawIds) {
+                    if (o != null) ids.add(String.valueOf(o));
+                }
+            }
+            sendJson(exchange, 200, bridgeController.pruneProfiles(mode, ids));
             return;
         }
 
@@ -284,10 +394,14 @@ public final class AdminApiHandler implements HttpHandler {
         if ("/settings".equals(path) && "PUT".equalsIgnoreCase(method)) {
             Map<String, Object> body = readJsonBody(exchange);
             ProxyProfileStore.Settings cur = bridgeController.getProfileStore().getSettings();
+            String nextAllowed = body.containsKey("allowedCountries")
+                    ? JsonCodec.asString(body, "allowedCountries", "")
+                    : cur.allowedCountries;
             ProxyProfileStore.Settings next = new ProxyProfileStore.Settings(
                     JsonCodec.asInt(body, "bridgePort", cur.bridgePort),
                     JsonCodec.asString(body, "webrtcMode", cur.webrtcMode),
                     JsonCodec.asBoolean(body, "killSwitch", cur.killSwitch),
+                    JsonCodec.asBoolean(body, "strictKillSwitch", cur.strictKillSwitch),
                     JsonCodec.asBoolean(body, "autoReloadTab", cur.autoReloadTab),
                     JsonCodec.asBoolean(body, "spoofTimezone", cur.spoofTimezone),
                     JsonCodec.asBoolean(body, "spoofLanguage", cur.spoofLanguage),
@@ -295,7 +409,12 @@ public final class AdminApiHandler implements HttpHandler {
                     JsonCodec.asBoolean(body, "syncSystemProxy", cur.syncSystemProxy),
                     JsonCodec.asBoolean(body, "autoLaunchBrowser", cur.autoLaunchBrowser),
                     JsonCodec.asInt(body, "cdpPort", cur.cdpPort),
-                    JsonCodec.asString(body, "systemProxyBypass", cur.systemProxyBypass)
+                    JsonCodec.asString(body, "systemProxyBypass", cur.systemProxyBypass),
+                    JsonCodec.asString(body, "gatekeeperMode", cur.gatekeeperMode),
+                    nextAllowed,
+                    JsonCodec.asInt(body, "maxScanLatencyMs", cur.maxScanLatencyMs),
+                    JsonCodec.asBoolean(body, "autoFailoverOnRuntime", cur.autoFailoverOnRuntime),
+                    JsonCodec.asInt(body, "failoverFailureThreshold", cur.failoverFailureThreshold)
             );
             sendJson(exchange, 200, bridgeController.updateSettings(next));
             return;
@@ -324,18 +443,7 @@ public final class AdminApiHandler implements HttpHandler {
 
         if ("/profiles/bulk".equals(path) && "POST".equalsIgnoreCase(method)) {
             Map<String, Object> body = readJsonBody(exchange);
-            List<String> lines = new ArrayList<>();
-            Object rawLines = body.get("lines");
-            if (rawLines instanceof List<?> list) {
-                for (Object item : list) {
-                    if (item != null) lines.add(String.valueOf(item));
-                }
-            } else {
-                String text = JsonCodec.asString(body, "text", "");
-                for (String l : text.split("\\r?\\n")) {
-                    lines.add(l);
-                }
-            }
+            List<String> lines = extractStringLines(body);
             String proto = JsonCodec.asString(body, "protocol", "AUTO");
             int startPort = JsonCodec.asInt(body, "startPort", 0);
             Map<String, Object> res = bridgeController.getProfileStore().bulkAddFromLines(lines, proto, startPort);
@@ -382,7 +490,12 @@ public final class AdminApiHandler implements HttpHandler {
             if ("PUT".equalsIgnoreCase(method)) {
                 Map<String, Object> body = readJsonBody(exchange);
                 body.put("id", id);
+                if (!body.containsKey("fingerprintSeed") || JsonCodec.asString(body, "fingerprintSeed", "").isBlank()) {
+                    bridgeController.getProfileStore().findById(id)
+                            .ifPresent(existing -> body.put("fingerprintSeed", existing.getFingerprintSeed()));
+                }
                 ProxyProfile saved = bridgeController.getProfileStore().addOrUpdateProfile(ProxyProfile.fromMap(body));
+                bridgeController.onProfileUpdated(saved);
                 sendJson(exchange, 200, Map.of(
                         "profile", saved.toMap(),
                         "state", bridgeController.getStateSnapshot()
@@ -504,6 +617,22 @@ public final class AdminApiHandler implements HttpHandler {
         echo.put("headers", headersMap);
         echo.put("body", new String(reqBytes, StandardCharsets.UTF_8));
         sendJson(exchange, 200, echo);
+    }
+
+    private static List<String> extractStringLines(Map<String, Object> body) {
+        List<String> lines = new ArrayList<>();
+        Object rawLines = body.get("lines");
+        if (rawLines instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) lines.add(String.valueOf(item));
+            }
+        } else {
+            String text = JsonCodec.asString(body, "text", "");
+            for (String l : text.split("\\r?\\n")) {
+                lines.add(l);
+            }
+        }
+        return lines;
     }
 
     private static Map<String, Object> readJsonBody(HttpExchange exchange) throws IOException {

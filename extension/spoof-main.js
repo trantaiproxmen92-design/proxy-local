@@ -1,8 +1,16 @@
 (() => {
-  if (globalThis.__PROXY_LOCAL_SPOOF_INSTALLED__) return;
-  globalThis.__PROXY_LOCAL_SPOOF_INSTALLED__ = true;
-
   let activeCfg = globalThis.__PROXY_LOCAL_CONFIG__ || { enabled: false };
+  const loc = globalThis.location;
+  const isLocalProxyCheck = Boolean(
+    loc && (loc.hostname === "localhost" || loc.hostname === "127.0.0.1") && String(loc.pathname || "").startsWith("/__proxy/")
+  );
+  if (isLocalProxyCheck) {
+    if (globalThis.__PROXY_LOCAL_SPOOF_INSTALLED__) return;
+    Object.defineProperty(globalThis, "__PROXY_LOCAL_SPOOF_INSTALLED__", { value: true, configurable: true, enumerable: false });
+  }
+  if (!activeCfg.webrtcMode || activeCfg.webrtcMode === "native_engine") {
+    return;
+  }
 
   // Save native references BEFORE patching anything
   const OrigDate = Date;
@@ -496,7 +504,7 @@
     } catch (_) {}
   }
 
-  if (navigator.permissions && OrigPermQuery) {
+  if (isLocalProxyCheck && navigator.permissions && OrigPermQuery) {
     try {
       navigator.permissions.query = markNative(function query(descriptor) {
         if (isGeoSpoofActive() && descriptor && descriptor.name === "geolocation") {

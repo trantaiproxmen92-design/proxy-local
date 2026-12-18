@@ -14,6 +14,7 @@
     trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6m4-6v6"/></svg>',
     copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
     bolt: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+    swap: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
     sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>',
     moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
   };
@@ -32,6 +33,10 @@
     profileFilter: "all",
     profileSearch: "",
     openMenuId: null,
+    bulkScanJob: null,
+    bulkScanFilter: "all",
+    rescanJob: null,
+    gatekeeperBlockCtx: null,
     filters: {
       search: "",
       method: "",
@@ -188,8 +193,19 @@
       ...options
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    if (!res.ok) {
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.status = res.status;
+      err.data = data;
+      throw err;
+    }
     return data;
+  }
+
+  function formatGatekeeperModeLabel(mode) {
+    if (mode === "strict_residential") return "Siêu sạch Tạo Nick";
+    if (mode === "off") return "Tắt Gatekeeper";
+    return "Sạch vùng Video";
   }
 
   // =========================================================================
@@ -202,10 +218,22 @@
     const activeCount = Number(b.activeCount || 0);
     const profiles = b.profiles || [];
     const sessions = b.sessions || {};
+    const screening = b.screening || {};
+
+    let cleanTotal = 0;
+    let badTotal = 0;
+    for (const p of profiles) {
+      if (p.lastScan) {
+        if (p.lastScan.ok && p.gatekeeper?.passed) cleanTotal++;
+        else badTotal++;
+      }
+    }
 
     $("cntAll").textContent = profiles.length;
     $("cntOn").textContent = activeCount;
     $("cntOff").textContent = Math.max(0, profiles.length - activeCount);
+    $("cntClean").textContent = cleanTotal;
+    $("cntBad").textContent = badTotal;
 
     const topBadge = $("topProxyBadge");
     const topDot = $("topProxyDot");
@@ -234,9 +262,21 @@
     }
 
     const s = b.settings || {};
-    $("selWebrtcMode").value = s.webrtcMode === "relay_filter" ? "relay_filter" : "hard_block";
+    $("selWebrtcMode").value = ["native_engine", "relay_filter", "hard_block"].includes(s.webrtcMode) ? s.webrtcMode : "native_engine";
+    $("selGatekeeperMode").value = ["region_clean", "strict_residential", "off"].includes(s.gatekeeperMode) ? s.gatekeeperMode : "region_clean";
+    if (document.activeElement !== $("inputAllowedCountries")) {
+      $("inputAllowedCountries").value = s.allowedCountries ?? "US,CA";
+    }
+    if (document.activeElement !== $("inputMaxLatencyMs")) {
+      $("inputMaxLatencyMs").value = s.maxScanLatencyMs ?? 3500;
+    }
+    $("optAutoFailoverRuntime").checked = Boolean(s.autoFailoverOnRuntime);
+    if (document.activeElement !== $("inputFailoverThreshold")) {
+      $("inputFailoverThreshold").value = s.failoverFailureThreshold ?? 3;
+    }
     $("optAutoLaunchBrowser").checked = s.autoLaunchBrowser !== false;
     $("optKillSwitch").checked = s.killSwitch !== false;
+    $("optStrictKillSwitch").checked = s.strictKillSwitch !== false;
     $("optSpoofTz").checked = s.spoofTimezone !== false;
     $("optSpoofLang").checked = s.spoofLanguage !== false;
     $("optSpoofGps").checked = s.spoofGeolocation !== false;
@@ -245,6 +285,22 @@
     if (document.activeElement !== $("inputSysBypass")) {
       $("inputSysBypass").value = s.systemProxyBypass || "localhost;127.0.0.1;::1;<local>";
     }
+
+    // Screening summary bar + Prune button
+    const pruneBtn = $("btnPruneBad");
+    const prunableInactive = profiles.filter((p) => {
+      const sess = sessions[p.id];
+      if (sess && (sess.enabled || sess.connecting)) return false;
+      return p.lastScan && (!p.lastScan.ok || !p.gatekeeper?.passed);
+    }).length;
+    if (prunableInactive > 0) {
+      pruneBtn.classList.remove("hidden");
+      $("pruneBadText").textContent = `Dọn Die / VN (${prunableInactive})`;
+    } else {
+      pruneBtn.classList.add("hidden");
+    }
+
+    renderScreeningSummaryBar(s, screening);
 
     const errors = [];
     for (const sess of Object.values(sessions)) {
@@ -262,6 +318,42 @@
     renderProfilesList();
   }
 
+  function renderScreeningSummaryBar(settings, screening) {
+    const bar = $("screeningSummaryBar");
+    const job = state.rescanJob;
+    const isRunning = Boolean(job && job.status === "running");
+    const scannedCount = Number(screening?.scannedCount || 0);
+    const hasProfiles = (state.bridge?.profiles || []).length > 0;
+    if (!isRunning && !hasProfiles) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
+    const allowedTxt = settings?.allowedCountries ? ` · ${settings.allowedCountries}` : " · ≠VN";
+    $("screeningGatekeeperChip").textContent = `Gatekeeper: ${formatGatekeeperModeLabel(settings?.gatekeeperMode)}${settings?.gatekeeperMode === "off" ? "" : allowedTxt}`;
+    $("screeningStandbyChip").textContent = `Dự phòng sạch: ${screening?.cleanStandbyCount || 0}`;
+
+    const rdapVn = Number(screening?.rdapVnCount || 0);
+    $("screeningRdapVnChip").classList.toggle("hidden", rdapVn === 0);
+    $("screeningRdapVnChip").textContent = `RDAP VN: ${rdapVn}`;
+
+    const dead = Number(screening?.deadCount || 0);
+    $("screeningDeadChip").classList.toggle("hidden", dead === 0);
+    $("screeningDeadChip").textContent = `Die: ${dead}`;
+
+    const progWrap = $("rescanProgressWrap");
+    if (isRunning && job) {
+      progWrap.classList.remove("hidden");
+      const total = Math.max(1, Number(job.total || 1));
+      const done = Number(job.completed || 0);
+      const pct = Math.min(100, Math.round((done / total) * 100));
+      $("rescanProgressFill").style.width = `${pct}%`;
+      $("rescanProgressText").textContent = `Quét ${done}/${total} · Đạt ${job.passedCount || 0} · Chặn ${job.failedPolicyCount || 0} · Die ${job.deadCount || 0}`;
+    } else {
+      progWrap.classList.add("hidden");
+    }
+  }
+
   function getFilteredProfiles() {
     const profiles = state.bridge?.profiles || [];
     const sessions = state.bridge?.sessions || {};
@@ -271,11 +363,14 @@
       .filter((p) => {
         const sess = sessions[p.id];
         const isOn = Boolean(sess && sess.enabled);
+        const snap = p.lastScan || null;
         if (state.profileFilter === "on" && !isOn) return false;
         if (state.profileFilter === "off" && isOn) return false;
+        if (state.profileFilter === "clean" && !(snap && snap.ok && p.gatekeeper?.passed)) return false;
+        if (state.profileFilter === "bad" && !(snap && (!snap.ok || !p.gatekeeper?.passed))) return false;
         if (q) {
-          const geo = sess?.geo || {};
-          const hay = `${p.name} ${p.host} ${p.port} ${p.localPort} ${p.username || ""} ${geo.ip || ""} ${geo.city || ""} ${geo.country || ""} ${geo.timezone || ""}`.toLowerCase();
+          const geo = sess?.geo || snap || {};
+          const hay = `${p.name} ${p.host} ${p.port} ${p.localPort} ${p.username || ""} ${geo.ip || ""} ${geo.city || ""} ${geo.country || ""} ${geo.countryCode || ""} ${geo.rdapCountry || ""} ${geo.isp || ""} ${geo.timezone || ""}`.toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -294,12 +389,13 @@
     const menuHtml = isOpen
       ? `<div class="dropdown-menu" data-menu-panel="${escapeHtml(p.id)}">
           ${isOn ? `
+            <button class="dropdown-item" data-prof-action="failover-same-country" data-id="${escapeHtml(p.id)}">${ICONS.swap}<span>Đổi dự phòng (cùng nước)</span></button>
             <button class="dropdown-item" data-prof-action="refresh-geo" data-id="${escapeHtml(p.id)}">${ICONS.refresh}<span>Quét lại GeoIP</span></button>
             <button class="dropdown-item" data-prof-action="manual-geo" data-id="${escapeHtml(p.id)}">${ICONS.sliders}<span>Chỉnh tay GeoIP</span></button>
             <button class="dropdown-item" data-prof-action="copy-bridge" data-id="${escapeHtml(p.id)}">${ICONS.copy}<span>Copy 127.0.0.1:${escapeHtml(activePort)}</span></button>
             <div class="dropdown-sep"></div>
           ` : `
-            <button class="dropdown-item" data-prof-action="test" data-id="${escapeHtml(p.id)}">${ICONS.bolt}<span>Test GeoIP</span></button>
+            <button class="dropdown-item" data-prof-action="test" data-id="${escapeHtml(p.id)}">${ICONS.bolt}<span>Test GeoIP + RDAP</span></button>
           `}
           <button class="dropdown-item" data-prof-action="edit" data-id="${escapeHtml(p.id)}">${ICONS.edit}<span>Sửa Profile</span></button>
           <button class="dropdown-item" data-prof-action="reset-cache" data-id="${escapeHtml(p.id)}">${ICONS.refresh}<span>Xóa Cache port :${escapeHtml(activePort)}</span></button>
@@ -355,6 +451,75 @@
     }
   }
 
+  function formatEngineLabel(engine) {
+    const e = String(engine || "auto").toLowerCase();
+    if (e === "chrome") return "Chrome";
+    if (e === "brave") return "Brave";
+    if (e === "edge") return "Edge";
+    if (e === "custom") return "Custom";
+    return "Auto (Chrome)";
+  }
+
+  function renderIpRiskBadge(geo) {
+    if (!geo || !geo.ip) return "";
+    const level = String(geo.riskLevel || "low").toLowerCase();
+    const typeMap = { residential: "Residential", mobile: "Mobile", hosting: "Hosting/DC", proxy: "Proxy/VPN" };
+    const typeTxt = typeMap[geo.ipType] || "ISP";
+    const asnTxt = geo.asn ? ` · ${geo.asn}` : "";
+    const cls = level === "high" ? "chip-danger" : (level === "medium" ? "chip-warn" : "chip-on");
+    const title = geo.riskSummary || typeTxt;
+    const rdapMismatch = geo.rdapCountry && geo.countryCode && geo.rdapCountry.toUpperCase() !== geo.countryCode.toUpperCase();
+    const rdapBadge = rdapMismatch
+      ? ` <span class="chip chip-danger" title="WHOIS/RDAP gốc: ${escapeHtml(geo.rdapOrg || geo.rdapCountry)}">RDAP: ${escapeHtml(geo.rdapCountry)} ≠ ${escapeHtml(geo.countryCode)}!</span>`
+      : "";
+    return `<span class="chip ${cls}" title="${escapeHtml(title)}">IP: ${escapeHtml(typeTxt)}${escapeHtml(asnTxt)}</span>${rdapBadge}`;
+  }
+
+  function generateRandomHexSeed() {
+    const bytes = new Uint8Array(8);
+    if (window.crypto && window.crypto.getRandomValues) {
+      window.crypto.getRandomValues(bytes);
+    } else {
+      for (let i = 0; i < 8; i++) bytes[i] = Math.floor(Math.random() * 256);
+    }
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function renderLastScanStrip(p) {
+    const snap = p.lastScan;
+    if (!snap) {
+      return `<div class="lastscan-strip muted"><span>Chưa quét GeoIP / RDAP</span></div>`;
+    }
+    if (!snap.ok) {
+      return `<div class="lastscan-strip"><span class="chip chip-danger" title="${escapeHtml(snap.error || "Proxy Die")}">DIE · ${snap.latencyMs || 0}ms</span><span class="muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml((snap.error || "Không kết nối được").slice(0, 80))}</span></div>`;
+    }
+    const flag = countryCodeToFlag(snap.countryCode);
+    const gk = p.gatekeeper;
+    const verdictChip = gk
+      ? (gk.passed
+          ? `<span class="chip chip-on" title="Đạt Gatekeeper (Điểm ${gk.qualityScore || 0}/100)">ĐẠT</span>`
+          : `<span class="chip chip-danger" title="${escapeHtml((gk.reasons || []).join(" | "))}">CHẶN</span>`)
+      : "";
+    const rdapChip = snap.rdapCountry
+      ? (snap.rdapCountry !== snap.countryCode
+          ? `<span class="chip chip-danger" title="RDAP gốc: ${escapeHtml(snap.rdapOrg || snap.rdapCountry)}">RDAP: ${escapeHtml(snap.rdapCountry)}≠${escapeHtml(snap.countryCode)}!</span>`
+          : `<span class="chip chip-on" title="RDAP khớp: ${escapeHtml(snap.rdapOrg || snap.rdapCountry)}">RDAP: ${escapeHtml(snap.rdapCountry)}</span>`)
+      : "";
+    const cfChip = snap.edgeCountry
+      ? `<span class="chip ${snap.edgeCountry !== snap.countryCode ? "chip-danger" : ""}">CF: ${escapeHtml(snap.edgeCountry)}</span>`
+      : "";
+    return `
+      <div class="lastscan-strip mono">
+        ${verdictChip}
+        <span>${flag} <strong class="copyable" data-copy="${escapeHtml(snap.ip)}" data-copy-label="Đã copy Exit IP">${escapeHtml(snap.ip)}</strong></span>
+        ${rdapChip}
+        ${cfChip}
+        ${renderIpRiskBadge(snap)}
+        <span class="muted">${escapeHtml(snap.detectedProtocol || "")} ${snap.latencyMs || 0}ms</span>
+      </div>
+    `;
+  }
+
   function renderProfilesCardView(container, profiles, sessions, settings, systemProxy) {
     const cardsHtml = profiles
       .map((p) => {
@@ -363,6 +528,16 @@
         const isBusy = Boolean(sess && sess.connecting);
         const displayPort = state.portDrafts[p.id] ?? (sess?.bridgePort || p.localPort || 9088);
         const maskedPass = p.password ? "•".repeat(Math.min(8, p.password.length)) : "(none)";
+        const engineLabel = formatEngineLabel(p.browserEngine);
+        const fpModeChip = p.fingerprintNoise
+          ? `<span class="chip chip-info" title="Deterministic Seeded Noise (Seed: ${escapeHtml(p.fingerprintSeed || "")})">Seeded Noise</span>`
+          : `<span class="chip chip-on" title="0 JS can thiệp trên site ngoài">Zero-JS</span>`;
+        const cdpChip = p.cdpMode === "zero_cdp"
+          ? `<span class="chip chip-warn" title="Không mở --remote-debugging-port">Zero-CDP</span>`
+          : "";
+        const winChip = p.effectiveWindowSize
+          ? `<span class="chip mono" title="Window size riêng theo profile">${escapeHtml(p.effectiveWindowSize)}</span>`
+          : "";
 
         if (isOn && sess) {
           const geo = sess.geo || {};
@@ -371,12 +546,19 @@
           const activePort = sess.bridgePort || p.localPort;
           const totalBytes = (metrics.bytesIn || 0) + (metrics.bytesOut || 0);
           const flag = countryCodeToFlag(geo.countryCode);
-          const browserText = mb.cdpConnected
-            ? `${mb.browserName || "Browser"} · Port :${activePort} (${mb.attachedTabs || 0} tab)`
-            : `Port :${activePort} (Chưa mở trình duyệt)`;
+          const activeEngineSlug = mb.browserEngine || (p.browserEngine === "auto" ? "chrome" : p.browserEngine) || "chrome";
+          const isZeroCdp = mb.cdpMode === "zero_cdp" || p.cdpMode === "zero_cdp";
+          const browserText = isZeroCdp
+            ? `${mb.browserName || engineLabel} · Zero-CDP :${activePort}`
+            : (mb.cdpConnected
+                ? `${mb.browserName || engineLabel} · Port :${activePort} (${mb.attachedTabs || 0} tab)`
+                : `${engineLabel} · Port :${activePort} (Chưa mở trình duyệt)`);
           const scopeText = systemProxy?.active
             ? `Toàn máy (${systemProxy.server})`
             : `Chỉ đổi IP trình duyệt :${activePort}`;
+          const foChip = sess.failoverFrom
+            ? `<span class="chip chip-info" title="Đã đổi dự phòng từ ${escapeHtml(sess.failoverFrom)}">Failover ← ${escapeHtml(sess.failoverFrom)}</span>`
+            : "";
 
           return `
             <div class="card route-card profile-card-active">
@@ -388,17 +570,22 @@
                     <span>ĐANG BẢO VỆ —</span>
                     <span class="mono copyable" data-copy="${escapeHtml(geo.ip || p.host)}" data-copy-label="Đã copy Exit IP" title="Bấm để copy Exit IP">${escapeHtml(geo.ip || p.host)}</span>
                     <span class="chip chip-on">${escapeHtml(sess.detectedProtocol || "HTTP")} · ${sess.latencyMs || 0}ms</span>
+                    ${renderIpRiskBadge(geo)}
                     <span class="chip">${escapeHtml(p.name)}</span>
+                    ${foChip}
                   </div>
                   <div class="active-session-sub mono">
-                    Bridge <span class="copyable" data-copy="127.0.0.1:${escapeHtml(activePort)}" data-copy-label="Đã copy Bridge">127.0.0.1:${escapeHtml(activePort)}</span> &rarr; ${escapeHtml(p.host)}:${escapeHtml(p.port)} · Hồ sơ riêng: out/browser-profiles/port-${escapeHtml(activePort)}
+                    Bridge <span class="copyable" data-copy="127.0.0.1:${escapeHtml(activePort)}" data-copy-label="Đã copy Bridge">127.0.0.1:${escapeHtml(activePort)}</span> &rarr; ${escapeHtml(p.host)}:${escapeHtml(p.port)} · Hồ sơ riêng: out/browser-profiles/port-${escapeHtml(activePort)}-${escapeHtml(activeEngineSlug)}
                   </div>
                 </div>
 
-                <!-- 3 Primary Actions + Clean ⋯ Overflow Menu -->
+                <!-- Primary Actions + 1-Click Failover + Clean ⋯ Overflow Menu -->
                 <div class="power-actions">
                   <button class="btn btn-sm btn-primary" data-prof-action="launch" data-id="${escapeHtml(p.id)}">
                     ${ICONS.browser}<span>Mở Browser</span>
+                  </button>
+                  <button class="btn btn-sm btn-secondary" data-prof-action="failover" data-id="${escapeHtml(p.id)}" title="Đổi nóng sang proxy dự phòng sạch trên cùng cổng :${escapeHtml(activePort)} không đóng trình duyệt">
+                    ${ICONS.swap}<span>Đổi dự phòng</span>
                   </button>
                   <a href="/__proxy/check?profileId=${encodeURIComponent(p.id)}" target="_blank" class="btn btn-sm btn-secondary">
                     ${ICONS.shield}<span>Leak Check ↗</span>
@@ -411,18 +598,21 @@
               </div>
 
               <div class="power-badges">
-                <span class="chip ${mb.cdpConnected ? "chip-on" : "chip-warn"}">${ICONS.browser}${escapeHtml(browserText)}</span>
+                <span class="chip ${(mb.cdpConnected || isZeroCdp) ? "chip-on" : "chip-warn"}">${ICONS.browser}${escapeHtml(browserText)}</span>
+                ${fpModeChip}
+                ${cdpChip}
+                ${winChip}
                 <span class="chip chip-info">${escapeHtml(scopeText)}</span>
-                <span class="chip ${mb.cdpConnected ? "chip-on" : "chip-warn"}">${ICONS.shield}WebRTC 2 lớp · TZ · Lang · GPS</span>
+                <span class="chip ${(mb.cdpConnected || isZeroCdp) ? "chip-on" : "chip-warn"}">${ICONS.shield}${isZeroCdp ? "Preferences + CLI Native" : "Emulation CDP · WebRTC · TZ · Lang · GPS"}</span>
                 <span class="chip mono">${metrics.totalTunnels || 0} tunnels · ${formatBytes(totalBytes)}</span>
                 <span class="chip ${settings.killSwitch ? "chip-on" : ""}">Kill-Switch ${settings.killSwitch ? `ON (${metrics.blockedByKillSwitch || 0})` : "OFF"}</span>
-                <span class="chip mono">CDP :${escapeHtml(sess.cdpPort)}</span>
+                ${isZeroCdp ? "" : `<span class="chip mono">CDP :${escapeHtml(sess.cdpPort)}</span>`}
               </div>
 
               <div class="active-geo-strip mono">
                 <div class="id-item">
-                  <span class="id-label">Vị trí / ISP</span>
-                  <strong>${flag} ${escapeHtml([geo.city, geo.region, geo.countryCode].filter(Boolean).join(", ") || "—")} ${geo.isp ? `· ${escapeHtml(geo.isp)}` : ""}</strong>
+                  <span class="id-label">Vị trí / ISP / RDAP / CF</span>
+                  <strong>${flag} ${escapeHtml([geo.city, geo.region, geo.countryCode].filter(Boolean).join(", ") || "—")} ${geo.isp ? `· ${escapeHtml(geo.isp)}` : ""}${geo.asn ? ` (${escapeHtml(geo.asn)})` : ""}${geo.rdapCountry ? ` · RDAP:${escapeHtml(geo.rdapCountry)}` : ""}${geo.edgeCountry ? ` · CF:${escapeHtml(geo.edgeCountry)}` : ""}</strong>
                 </div>
                 <div class="id-item highlight">
                   <span class="id-label">Múi giờ (Timezone)</span>
@@ -449,7 +639,7 @@
                   <span class="status-dot ${isBusy ? "dot-amber" : "dot-gray"}"></span>
                   <span>${escapeHtml(p.name)}</span>
                 </div>
-                <div class="muted mono" style="font-size:11px; margin-left:16px;">ID: ${escapeHtml(p.id)}</div>
+                <div class="muted mono" style="font-size:11px; margin-left:16px;">ID: ${escapeHtml(p.id)} · Seed: ${escapeHtml((p.fingerprintSeed || "").slice(0, 8))}</div>
               </div>
               <span class="chip ${isBusy ? "chip-warn" : ""}">${isBusy ? "ĐANG KẾT NỐI..." : escapeHtml(p.protocol)}</span>
             </div>
@@ -458,6 +648,15 @@
               <span class="route-prefix">${escapeHtml(p.protocol)}</span>
               <span class="route-arrow">&rarr;</span>
               <span class="route-target">${escapeHtml(p.host)}:${escapeHtml(p.port)}</span>
+            </div>
+
+            ${renderLastScanStrip(p)}
+
+            <div class="power-badges" style="margin-top:2px;">
+              <span class="chip">${ICONS.browser}${escapeHtml(engineLabel)}</span>
+              ${fpModeChip}
+              ${cdpChip}
+              ${winChip}
             </div>
 
             <div class="card-port-bar">
@@ -489,9 +688,17 @@
         const isBusy = Boolean(sess && sess.connecting);
         const displayPort = state.portDrafts[p.id] ?? (sess?.bridgePort || p.localPort || 9088);
         const geo = sess?.geo || {};
+        const snap = p.lastScan || null;
         const metrics = sess?.metrics || {};
         const totalBytes = (metrics.bytesIn || 0) + (metrics.bytesOut || 0);
-        const flag = isOn ? countryCodeToFlag(geo.countryCode) : "";
+        const flag = isOn ? countryCodeToFlag(geo.countryCode) : (snap?.ok ? countryCodeToFlag(snap.countryCode) : "");
+
+        const offlineIpCell = !snap
+          ? `<span class="muted">Chưa quét</span>`
+          : (!snap.ok
+              ? `<span class="chip chip-danger" title="${escapeHtml(snap.error || "")}">DIE · ${snap.latencyMs || 0}ms</span>`
+              : `<div><span>${flag}</span> <strong class="copyable" data-copy="${escapeHtml(snap.ip)}" data-copy-label="Đã copy Exit IP">${escapeHtml(snap.ip)}</strong> ${p.gatekeeper ? (p.gatekeeper.passed ? '<span class="chip chip-on">ĐẠT</span>' : `<span class="chip chip-danger" title="${escapeHtml((p.gatekeeper.reasons || []).join(" | "))}">CHẶN</span>`) : ""} ${renderIpRiskBadge(snap)}</div>
+                 <div class="muted" style="font-size:11.5px;">${escapeHtml([snap.city, snap.countryCode].filter(Boolean).join(", "))}${snap.rdapCountry ? ` · RDAP:${escapeHtml(snap.rdapCountry)}` : ""}${snap.edgeCountry ? ` · CF:${escapeHtml(snap.edgeCountry)}` : ""} · ${snap.latencyMs || 0}ms</div>`);
 
         return `
           <tr class="${isOn ? "row-active" : ""}">
@@ -503,7 +710,7 @@
             </td>
             <td>
               <div style="font-weight:650;">${escapeHtml(p.name)}</div>
-              <div class="muted mono" style="font-size:11.5px;">${escapeHtml(p.protocol)} · ${escapeHtml(p.host)}:${escapeHtml(p.port)}</div>
+              <div class="muted mono" style="font-size:11.5px;">${escapeHtml(p.protocol)} · ${escapeHtml(p.host)}:${escapeHtml(p.port)} · ${escapeHtml(formatEngineLabel(p.browserEngine))}${p.fingerprintNoise ? " · Seeded" : " · Zero-JS"}${p.cdpMode === "zero_cdp" ? " · Zero-CDP" : ""}</div>
             </td>
             <td>
               ${
@@ -515,16 +722,16 @@
             <td class="mono">
               ${
                 isOn
-                  ? `<div><span>${flag}</span> <strong class="copyable" data-copy="${escapeHtml(geo.ip || "")}" data-copy-label="Đã copy Exit IP">${escapeHtml(geo.ip || "—")}</strong></div>
+                  ? `<div><span>${flag}</span> <strong class="copyable" data-copy="${escapeHtml(geo.ip || "")}" data-copy-label="Đã copy Exit IP">${escapeHtml(geo.ip || "—")}</strong> ${renderIpRiskBadge(geo)}</div>
                      <div class="muted" style="font-size:11.5px;">${escapeHtml([geo.city, geo.countryCode].filter(Boolean).join(", "))}</div>`
-                  : `<span class="muted">—</span>`
+                  : offlineIpCell
               }
             </td>
             <td class="mono">
               ${
                 isOn
                   ? `<div>${escapeHtml(geo.timezone || "—")}</div><div class="muted" style="font-size:11.5px;">${escapeHtml(geo.locale || "—")}</div>`
-                  : `<span class="muted">—</span>`
+                  : (snap?.ok ? `<div class="muted">${escapeHtml(snap.timezone || "—")}</div><div class="muted" style="font-size:11px;">${escapeHtml(snap.detectedProtocol || "")}</div>` : `<span class="muted">—</span>`)
               }
             </td>
             <td class="mono num">
@@ -535,6 +742,7 @@
                 ${
                   isOn
                     ? `<button class="btn btn-xs btn-primary" data-prof-action="launch" data-id="${escapeHtml(p.id)}" title="Mở/Hiện trình duyệt">${ICONS.browser}<span>Browser</span></button>
+                       <button class="btn btn-xs btn-secondary" data-prof-action="failover" data-id="${escapeHtml(p.id)}" title="Đổi nóng sang proxy dự phòng sạch">${ICONS.swap}</button>
                        <a href="/__proxy/check?profileId=${encodeURIComponent(p.id)}" target="_blank" class="btn btn-xs btn-secondary" title="Kiểm tra rò rỉ">${ICONS.shield}</a>
                        <button class="btn btn-xs btn-danger-outline" data-prof-action="deactivate" data-id="${escapeHtml(p.id)}">${ICONS.stop}<span>Tắt</span></button>`
                     : `<button class="btn btn-xs btn-primary" data-prof-action="activate" data-id="${escapeHtml(p.id)}" ${isBusy ? "disabled" : ""}>${isBusy ? '<span class="spinner"></span>' : ICONS.play}<span>Bật</span></button>`
@@ -777,12 +985,164 @@
   // MODALS
   // =========================================================================
   function openBulkModal() {
+    const s = state.bridge?.settings || {};
     $("bulkFormError").classList.add("hidden");
     $("bulkStartPort").value = state.bridge?.suggestedNextPort || 9090;
-    $("bulkTextarea").value = "";
-    $("bulkLineCount").textContent = "0 dòng hợp lệ";
+    $("bulkGatekeeperMode").value = ["region_clean", "strict_residential", "off"].includes(s.gatekeeperMode) ? s.gatekeeperMode : "region_clean";
+    $("bulkAllowedCountries").value = s.allowedCountries ?? "US,CA";
+    $("bulkMaxLatency").value = s.maxScanLatencyMs ?? 3500;
+    if (!state.bulkScanJob || state.bulkScanJob.status !== "running") {
+      $("bulkTextarea").value = "";
+      $("bulkLineCount").textContent = "0 dòng";
+      state.bulkScanJob = null;
+      state.bulkScanFilter = "all";
+      renderBulkScanPanel();
+    } else {
+      renderBulkScanPanel();
+    }
     $("bulkModal").classList.remove("hidden");
     $("bulkTextarea").focus();
+  }
+
+  function openGatekeeperModal(originalPayload, blockData) {
+    state.gatekeeperBlockCtx = { originalPayload, blockData };
+    const geo = blockData.geo || {};
+    const flag = countryCodeToFlag(geo.countryCode);
+    const kv = {
+      "Proxy": `${blockData.profileName || blockData.raw || ""} (${blockData.detectedProtocol || "HTTP"} · ${blockData.latencyMs || 0}ms)`,
+      "Exit IP": `${flag} ${geo.ip || "—"} (${[geo.city, geo.region, geo.countryCode].filter(Boolean).join(", ") || "—"})`,
+      "Đối chiếu 3 nguồn": `GeoIP: ${geo.countryCode || "?"} · RDAP/WHOIS: ${geo.rdapCountry || "?"} · CF Edge: ${geo.edgeCountry || "?"}`,
+      "Chủ sở hữu RDAP": geo.rdapOrg || geo.org || geo.isp || "—",
+      "Loại IP / Rủi ro": `${geo.ipType || "unknown"} · ${geo.riskLevel || "high"} (${geo.asn || "—"})`,
+      "Chế độ Gatekeeper": formatGatekeeperModeLabel(blockData.gatekeeper?.mode)
+    };
+    $("gkProxyHeader").innerHTML = renderKvMap(kv);
+
+    const reasons = blockData.gatekeeper?.reasons || [blockData.error || "Bị chặn bởi Gatekeeper"];
+    $("gkReasonsList").innerHTML = reasons.map((r) => `<li>${escapeHtml(r)}</li>`).join("");
+
+    const candidates = blockData.standbyCandidates || [];
+    const standbyBox = $("gkStandbyBox");
+    const noStandby = $("gkNoStandbyNote");
+    const foBtn = $("btnGkFailover");
+    if (candidates.length > 0) {
+      const top = candidates[0];
+      const topFlag = countryCodeToFlag(top.countryCode);
+      standbyBox.innerHTML = `<strong>Dự phòng sạch sẵn sàng (#1 trong ${candidates.length} proxy sạch):</strong> ${topFlag} <strong>${escapeHtml(top.name)}</strong> · <span class="mono">${escapeHtml(top.ip || top.host)}</span> (RDAP:${escapeHtml(top.rdapCountry || "?")} · ${escapeHtml(top.ipType || "")} · ${top.latencyMs || 0}ms · Điểm ${top.qualityScore || 0}/100)`;
+      standbyBox.classList.remove("hidden");
+      noStandby.classList.add("hidden");
+      foBtn.classList.remove("hidden");
+      foBtn.textContent = `Tự nhảy sang ${top.name}`;
+    } else {
+      standbyBox.classList.add("hidden");
+      noStandby.classList.remove("hidden");
+      foBtn.classList.add("hidden");
+    }
+    $("gatekeeperModal").classList.remove("hidden");
+  }
+
+  function renderBulkScanPanel() {
+    const job = state.bulkScanJob;
+    const panel = $("bulkScanPanel");
+    const cancelBtn = $("btnCancelBulkScan");
+    const startBtn = $("btnStartBulkScan");
+    const copyBtn = $("btnCopyPassedScan");
+    const importBtn = $("btnImportPassedScan");
+
+    if (!job) {
+      panel.classList.add("hidden");
+      cancelBtn.classList.add("hidden");
+      copyBtn.classList.add("hidden");
+      importBtn.classList.add("hidden");
+      startBtn.disabled = false;
+      return;
+    }
+
+    panel.classList.remove("hidden");
+    const isRunning = job.status === "running";
+    cancelBtn.classList.toggle("hidden", !isRunning);
+    startBtn.disabled = isRunning;
+
+    const total = Math.max(1, Number(job.total || 0));
+    const completed = Number(job.completed || 0);
+    const passed = Number(job.passedCount || 0);
+    const blocked = Number(job.failedPolicyCount || 0);
+    const dead = Number(job.deadCount || 0);
+    const pct = Math.min(100, Math.round((completed / total) * 100));
+
+    $("scanStatProgress").textContent = `${completed} / ${job.total || 0} (${job.status === "running" ? "Đang quét..." : (job.status === "cancelled" ? "Đã hủy" : "Hoàn tất")})`;
+    $("scanStatPass").textContent = `ĐẠT: ${passed}`;
+    $("scanStatBlocked").textContent = `CHẶN: ${blocked}`;
+    $("scanStatDead").textContent = `DIE: ${dead}`;
+    $("bulkScanProgressFill").style.width = `${pct}%`;
+
+    copyBtn.classList.toggle("hidden", passed === 0);
+    importBtn.classList.toggle("hidden", passed === 0);
+    importBtn.textContent = `Import dòng ĐẠT (${passed})`;
+    importBtn.disabled = isRunning && passed === 0;
+
+    const items = job.items || [];
+    const filtered = items.filter((it) => {
+      if (state.bulkScanFilter === "pass") return it.scan?.ok && it.gatekeeper?.passed;
+      if (state.bulkScanFilter === "blocked") return it.scan?.ok && it.gatekeeper && !it.gatekeeper.passed;
+      if (state.bulkScanFilter === "dead") return it.status === "error" || (it.scan && !it.scan.ok);
+      return true;
+    });
+
+    const tbody = $("bulkScanBody");
+    if (!filtered.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="muted" style="text-align:center; padding:18px;">Chưa có dòng nào khớp bộ lọc.</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered
+      .map((it) => {
+        const sc = it.scan;
+        const gk = it.gatekeeper;
+        const rowCls = sc ? (sc.ok && gk?.passed ? "scan-row-pass" : "scan-row-fail") : "";
+        let exitCell = `<span class="muted">Đang chờ...</span>`;
+        let geoCell = `<span class="muted">—</span>`;
+        let typeCell = `<span class="muted">—</span>`;
+        let pingCell = `<span class="muted">—</span>`;
+        let verdictCell = it.status === "running"
+          ? `<span class="chip chip-warn"><span class="spinner"></span> Đang quét</span>`
+          : (it.status === "cancelled" ? `<span class="chip">Đã hủy</span>` : `<span class="chip">Chờ</span>`);
+
+        if (sc) {
+          if (!sc.ok) {
+            exitCell = `<span class="chip chip-danger">DIE</span>`;
+            geoCell = `<span class="muted" title="${escapeHtml(sc.error || "")}">${escapeHtml((sc.error || "Không kết nối được").slice(0, 48))}</span>`;
+            pingCell = `${sc.latencyMs || 0}ms`;
+            verdictCell = `<span class="chip chip-danger">DIE</span>`;
+          } else {
+            const flag = countryCodeToFlag(sc.countryCode);
+            exitCell = `<div>${flag} <strong>${escapeHtml(sc.ip)}</strong></div><div class="muted" style="font-size:11px;">${escapeHtml(sc.detectedProtocol || "")} · ${escapeHtml(sc.city || "")}</div>`;
+            const rdapMismatch = sc.rdapCountry && sc.rdapCountry !== sc.countryCode;
+            const cfMismatch = sc.edgeCountry && sc.edgeCountry !== sc.countryCode;
+            geoCell = `<span class="chip">${escapeHtml(sc.countryCode || "?")}</span> `
+              + (sc.rdapCountry ? `<span class="chip ${rdapMismatch ? "chip-danger" : "chip-on"}" title="${escapeHtml(sc.rdapOrg || "")}">RDAP:${escapeHtml(sc.rdapCountry)}</span> ` : "")
+              + (sc.edgeCountry ? `<span class="chip ${cfMismatch ? "chip-danger" : ""}">CF:${escapeHtml(sc.edgeCountry)}</span>` : "");
+            typeCell = renderIpRiskBadge(sc);
+            pingCell = `${sc.latencyMs || 0}ms`;
+            verdictCell = gk?.passed
+              ? `<span class="chip chip-on">ĐẠT (${gk.qualityScore || 0})</span>`
+              : `<span class="chip chip-danger" title="${escapeHtml((gk?.reasons || []).join(" | "))}">CHẶN</span> <span class="muted" style="font-size:11px;">${escapeHtml((gk?.reasons || [])[0] || "")}</span>`;
+          }
+        }
+
+        return `
+          <tr class="${rowCls}">
+            <td class="mono muted">${it.index + 1}</td>
+            <td class="mono" style="max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" title="${escapeHtml(it.raw)}">${escapeHtml(it.host ? `${it.host}:${it.port}` : it.raw)}</td>
+            <td class="mono">${exitCell}</td>
+            <td class="mono">${geoCell}</td>
+            <td>${typeCell}</td>
+            <td class="mono num" style="text-align:right;">${pingCell}</td>
+            <td>${verdictCell}</td>
+          </tr>
+        `;
+      })
+      .join("");
   }
 
   function openRouteModal(route = null) {
@@ -815,6 +1175,13 @@
     $("profPort").value = prof ? prof.port : "";
     $("profUser").value = prof ? prof.username : "";
     $("profPass").value = prof ? prof.password : "";
+    $("profEngine").value = prof ? (prof.browserEngine || "auto") : "auto";
+    $("profCustomPath").value = prof ? (prof.customBrowserPath || "") : "";
+    $("profCustomPathWrap").classList.toggle("hidden", $("profEngine").value !== "custom");
+    $("profCdpMode").value = prof ? (prof.cdpMode || "emulation_only") : "emulation_only";
+    $("profWindowSize").value = prof ? (prof.windowSize || "auto") : "auto";
+    $("profSeed").value = prof ? (prof.fingerprintSeed || generateRandomHexSeed()) : generateRandomHexSeed();
+    $("profFpNoise").checked = prof ? Boolean(prof.fingerprintNoise) : false;
     $("profileModal").classList.remove("hidden");
   }
 
@@ -834,7 +1201,7 @@
   }
 
   function closeAllModals() {
-    ["bulkModal", "profileModal", "geoModal", "routeModal"].forEach((id) => $(id).classList.add("hidden"));
+    ["bulkModal", "profileModal", "geoModal", "routeModal", "gatekeeperModal"].forEach((id) => $(id).classList.add("hidden"));
     if (!$("confirmModal").classList.contains("hidden")) resolveConfirm(false);
   }
 
@@ -862,6 +1229,28 @@
 
     es.addEventListener("proxy_state", (ev) => {
       try { renderBridgeState(JSON.parse(ev.data)); } catch (_) {}
+    });
+
+    es.addEventListener("scan_progress", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        handleScanEvent(data, false);
+      } catch (_) {}
+    });
+
+    es.addEventListener("scan_done", (ev) => {
+      try {
+        const data = JSON.parse(ev.data);
+        handleScanEvent(data, true);
+      } catch (_) {}
+    });
+
+    es.addEventListener("failover", (ev) => {
+      try {
+        const fo = JSON.parse(ev.data);
+        const tag = fo.automatic ? "[Auto-Failover]" : "[Đổi dự phòng]";
+        showToast(`${tag} Cổng :${fo.bridgePort} đã chuyển ${fo.fromName || ""} → ${fo.toName || ""} (${countryCodeToFlag(fo.countryCode)} ${fo.exitIp || ""})`, "ok");
+      } catch (_) {}
     });
 
     es.addEventListener("traffic", (ev) => {
@@ -920,6 +1309,38 @@
     $("sidebarBackdrop").classList.remove("open");
   }
 
+  function handleScanEvent(data, isDone) {
+    if (!data || !data.jobId) return;
+    if (data.type === "saved_profiles") {
+      state.rescanJob = data;
+      renderScreeningSummaryBar(state.bridge?.settings || {}, state.bridge?.screening || {});
+      if (isDone) {
+        const label = data.status === "cancelled" ? "Đã hủy quét Profile" : "Hoàn tất quét toàn bộ Profile";
+        showToast(`${label}: ĐẠT ${data.passedCount || 0} · Chặn ${data.failedPolicyCount || 0} · Die ${data.deadCount || 0}`, (data.passedCount || 0) > 0 ? "ok" : "info");
+        apiJson("/bridge/state").then((st) => renderBridgeState(st)).catch(() => {});
+      }
+      return;
+    }
+
+    if (state.bulkScanJob && state.bulkScanJob.jobId === data.jobId) {
+      if (Array.isArray(data.items)) {
+        state.bulkScanJob = data;
+      } else {
+        Object.assign(state.bulkScanJob, data);
+        if (data.latestItem && Array.isArray(state.bulkScanJob.items)) {
+          const idx = state.bulkScanJob.items.findIndex((x) => x.index === data.latestItem.index);
+          if (idx >= 0) state.bulkScanJob.items[idx] = data.latestItem;
+          else state.bulkScanJob.items.push(data.latestItem);
+        }
+      }
+      renderBulkScanPanel();
+      if (isDone) {
+        const label = data.status === "cancelled" ? "Đã hủy quét" : "Quét xong";
+        showToast(`${label}: ĐẠT ${data.passedCount || 0} / ${data.total || 0} (Chặn ${data.failedPolicyCount || 0}, Die ${data.deadCount || 0})`, (data.passedCount || 0) > 0 ? "ok" : "err");
+      }
+    }
+  }
+
   // =========================================================================
   // BRIDGE ACTIONS
   // =========================================================================
@@ -933,9 +1354,146 @@
       renderBridgeState(next);
       showToast(`Đã bật Proxy cổng :${next.bridgePort}! Exit IP: ${next.geo?.ip || ""} (${next.geo?.city || ""}, ${next.geo?.countryCode || ""})`, "ok");
     } catch (err) {
-      showToast(err.message, "err");
+      if (err.status === 409 && err.data?.gatekeeperBlocked) {
+        openGatekeeperModal(payload || {}, err.data);
+      } else {
+        showToast(err.message, "err");
+      }
       const fresh = await apiJson("/bridge/state").catch(() => null);
       if (fresh) renderBridgeState(fresh);
+    }
+  }
+
+  async function triggerFailover(profileId, sameCountryOnly = false, standbyProfileId = null) {
+    showToast(sameCountryOnly ? "Đang tìm proxy dự phòng sạch cùng quốc gia..." : "Đang đổi nóng sang proxy dự phòng sạch...", "info");
+    try {
+      const res = await apiJson("/bridge/failover", {
+        method: "POST",
+        body: JSON.stringify({
+          profileId,
+          sameCountryOnly,
+          standbyProfileId: standbyProfileId || undefined
+        })
+      });
+      if (res.state) renderBridgeState(res.state);
+      showToast(`Đã đổi dự phòng sang ${res.toName || "proxy sạch"} (${res.exitIp || ""})!`, "ok");
+    } catch (err) {
+      showToast("Đổi dự phòng thất bại: " + err.message, "err");
+    }
+  }
+
+  async function startRescanAllProfiles() {
+    const profiles = state.bridge?.profiles || [];
+    if (!profiles.length) return showToast("Chưa có Profile nào để quét", "err");
+    try {
+      const job = await apiJson("/bridge/profiles/rescan-all", {
+        method: "POST",
+        body: JSON.stringify({ concurrency: 8 })
+      });
+      state.rescanJob = job;
+      renderScreeningSummaryBar(state.bridge?.settings || {}, state.bridge?.screening || {});
+      showToast(`Bắt đầu quét song song ${job.total} Profile (8 luồng)...`, "info");
+    } catch (err) {
+      showToast("Lỗi bắt đầu quét: " + err.message, "err");
+    }
+  }
+
+  async function pruneBadProfiles() {
+    const profiles = state.bridge?.profiles || [];
+    const sessions = state.bridge?.sessions || {};
+    const badList = profiles.filter((p) => {
+      const sess = sessions[p.id];
+      if (sess && (sess.enabled || sess.connecting)) return false;
+      return p.lastScan && (!p.lastScan.ok || !p.gatekeeper?.passed);
+    });
+    if (!badList.length) return showToast("Không có Profile Die / RDAP VN nào để dọn", "info");
+    const ok = await showConfirm(
+      `Xóa ${badList.length} Profile Die / RDAP VN / Không đạt Gatekeeper?`,
+      `Sẽ xóa vĩnh viễn ${badList.length} profile đang tắt đã quét bị Die hoặc bị Gatekeeper chặn. Các profile đang bật sẽ được giữ nguyên an toàn.`,
+      `Xóa ${badList.length} Profile`,
+      true
+    );
+    if (!ok) return;
+    try {
+      const res = await apiJson("/bridge/profiles/prune", {
+        method: "POST",
+        body: JSON.stringify({ mode: "dead_and_bad" })
+      });
+      if (res.state) renderBridgeState(res.state);
+      showToast(`Đã dọn sạch ${res.deletedCount} Profile lỗi/VN` + (res.skippedActiveCount ? ` (giữ nguyên ${res.skippedActiveCount} đang chạy)` : ""), "ok");
+    } catch (err) {
+      showToast("Lỗi dọn Profile: " + err.message, "err");
+    }
+  }
+
+  async function startBulkScan() {
+    const errEl = $("bulkFormError");
+    errEl.classList.add("hidden");
+    const text = $("bulkTextarea").value;
+    if (!text.trim()) {
+      errEl.textContent = "Hãy dán ít nhất 1 dòng proxy trước khi quét.";
+      errEl.classList.remove("hidden");
+      return;
+    }
+    try {
+      const job = await apiJson("/bridge/scan/start", {
+        method: "POST",
+        body: JSON.stringify({
+          text,
+          protocol: $("bulkProto").value,
+          gatekeeperMode: $("bulkGatekeeperMode").value,
+          allowedCountries: $("bulkAllowedCountries").value.trim(),
+          maxLatencyMs: Number($("bulkMaxLatency").value) || 0,
+          concurrency: 8
+        })
+      });
+      state.bulkScanJob = job;
+      state.bulkScanFilter = "all";
+      $("bulkScanFilter").querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b.dataset.sfilter === "all"));
+      renderBulkScanPanel();
+      showToast(`Đang quét ${job.total} proxy trên 8 luồng song song...`, "info");
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    }
+  }
+
+  async function cancelScanJobById(jobId) {
+    if (!jobId) return;
+    try {
+      const res = await apiJson(`/bridge/scan/${encodeURIComponent(jobId)}/cancel`, { method: "POST" });
+      handleScanEvent(res, true);
+    } catch (err) {
+      showToast("Lỗi hủy quét: " + err.message, "err");
+    }
+  }
+
+  function copyPassedFromBulkScan() {
+    const items = state.bulkScanJob?.items || [];
+    const passedLines = items.filter((it) => it.scan?.ok && it.gatekeeper?.passed).map((it) => it.raw);
+    if (!passedLines.length) return showToast("Chưa có dòng ĐẠT nào để copy", "err");
+    copyText(passedLines.join("\n"), `Đã copy ${passedLines.length} proxy ĐẠT`);
+  }
+
+  async function importPassedFromBulkScan() {
+    if (!state.bulkScanJob?.jobId) return;
+    const btn = $("btnImportPassedScan");
+    btn.disabled = true;
+    try {
+      const res = await apiJson(`/bridge/scan/${encodeURIComponent(state.bulkScanJob.jobId)}/import`, {
+        method: "POST",
+        body: JSON.stringify({
+          onlyPassed: true,
+          startPort: Number($("bulkStartPort").value) || 0
+        })
+      });
+      if (res.state) renderBridgeState(res.state);
+      $("bulkModal").classList.add("hidden");
+      showToast(`Đã import ${res.addedCount} proxy ĐẠT (đã lưu sẵn kết quả quét RDAP/GeoIP)!`, res.addedCount > 0 ? "ok" : "err");
+    } catch (err) {
+      showToast("Lỗi import proxy ĐẠT: " + err.message, "err");
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -958,9 +1516,15 @@
         method: "PUT",
         body: JSON.stringify({
           webrtcMode: $("selWebrtcMode").value,
+          gatekeeperMode: $("selGatekeeperMode").value,
+          allowedCountries: $("inputAllowedCountries").value.trim(),
+          maxScanLatencyMs: Number($("inputMaxLatencyMs").value) || 0,
+          autoFailoverOnRuntime: $("optAutoFailoverRuntime").checked,
+          failoverFailureThreshold: Number($("inputFailoverThreshold").value) || 3,
           syncSystemProxy: $("optSyncSysProxy").checked,
           autoLaunchBrowser: $("optAutoLaunchBrowser").checked,
           killSwitch: $("optKillSwitch").checked,
+          strictKillSwitch: $("optStrictKillSwitch").checked,
           spoofTimezone: $("optSpoofTz").checked,
           spoofLanguage: $("optSpoofLang").checked,
           spoofGeolocation: $("optSpoofGps").checked,
@@ -969,7 +1533,7 @@
         })
       });
       renderBridgeState(next);
-      showToast("Đã cập nhật cấu hình chống rò rỉ", "ok");
+      showToast("Đã cập nhật cấu hình chống rò rỉ & Gatekeeper", "ok");
     } catch (err) {
       showToast("Lỗi lưu cấu hình: " + err.message, "err");
     }
@@ -1100,11 +1664,46 @@
 
     $("btnCopyOrigin").addEventListener("click", () => copyText(window.location.origin, "Đã copy địa chỉ Dashboard"));
     $("btnStopAllProxies").addEventListener("click", () => deactivateBridge(""));
+    $("btnRescanAll").addEventListener("click", startRescanAllProfiles);
+    $("btnCancelRescan").addEventListener("click", () => cancelScanJobById(state.rescanJob?.jobId));
+    $("btnPruneBad").addEventListener("click", pruneBadProfiles);
 
-    // Bulk Import Modal
+    // Gatekeeper Blocked Modal (HTTP 409)
+    $("btnCloseGatekeeperModal").addEventListener("click", () => $("gatekeeperModal").classList.add("hidden"));
+    $("btnGkClose").addEventListener("click", () => $("gatekeeperModal").classList.add("hidden"));
+    $("btnGkForce").addEventListener("click", async () => {
+      const ctx = state.gatekeeperBlockCtx;
+      $("gatekeeperModal").classList.add("hidden");
+      if (!ctx) return;
+      const retryPayload = { ...(ctx.originalPayload || {}), force: true };
+      if (!retryPayload.profileId && ctx.blockData?.profileId && !retryPayload.raw) {
+        retryPayload.profileId = ctx.blockData.profileId;
+      }
+      await activateBridge(retryPayload);
+    });
+    $("btnGkFailover").addEventListener("click", async () => {
+      const ctx = state.gatekeeperBlockCtx;
+      $("gatekeeperModal").classList.add("hidden");
+      if (!ctx) return;
+      const topId = ctx.blockData?.standbyCandidates?.[0]?.id || null;
+      await triggerFailover(ctx.blockData?.profileId || ctx.originalPayload?.profileId || "", false, topId);
+    });
+
+    // Bulk Scanner & Import Modal
     $("btnBulkImport").addEventListener("click", openBulkModal);
     $("btnCloseBulkModal").addEventListener("click", () => $("bulkModal").classList.add("hidden"));
     $("btnCancelBulkModal").addEventListener("click", () => $("bulkModal").classList.add("hidden"));
+    $("btnStartBulkScan").addEventListener("click", startBulkScan);
+    $("btnCancelBulkScan").addEventListener("click", () => cancelScanJobById(state.bulkScanJob?.jobId));
+    $("btnCopyPassedScan").addEventListener("click", copyPassedFromBulkScan);
+    $("btnImportPassedScan").addEventListener("click", importPassedFromBulkScan);
+    $("bulkScanFilter").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-sfilter]");
+      if (!btn) return;
+      state.bulkScanFilter = btn.dataset.sfilter;
+      $("bulkScanFilter").querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      renderBulkScanPanel();
+    });
     $("bulkTextarea").addEventListener("input", () => {
       const lines = $("bulkTextarea").value.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("//"));
       $("bulkLineCount").textContent = `${lines.length} dòng`;
@@ -1133,7 +1732,7 @@
         errEl.classList.remove("hidden");
       } finally {
         btn.disabled = false;
-        btn.textContent = "Import tất cả";
+        btn.textContent = "Import thẳng (không quét)";
       }
     });
 
@@ -1166,22 +1765,35 @@
           body: JSON.stringify({ raw, protocol: $("quickProxyProto").value })
         });
         const g = res.geo;
-        box.innerHTML = `<strong style="color:var(--green);">OK (${res.detectedProtocol}, ${res.latencyMs}ms)</strong> · ${countryCodeToFlag(g.countryCode)} <strong>${escapeHtml(g.ip)}</strong> · ${escapeHtml(g.city)}, ${escapeHtml(g.countryCode)} · TZ: ${escapeHtml(g.timezone)} · Lang: ${escapeHtml(g.locale)}`;
+        const gk = res.gatekeeper;
+        const gkBadge = gk
+          ? (gk.passed
+              ? `<span class="chip chip-on">ĐẠT (${gk.qualityScore || 0})</span>`
+              : `<span class="chip chip-danger" title="${escapeHtml((gk.reasons || []).join(" | "))}">CHẶN: ${escapeHtml((gk.reasons || [])[0] || "")}</span>`)
+          : "";
+        box.innerHTML = `<strong style="color:var(--green);">OK (${res.detectedProtocol}, ${res.latencyMs}ms)</strong> ${gkBadge} · ${countryCodeToFlag(g.countryCode)} <strong>${escapeHtml(g.ip)}</strong> ${renderIpRiskBadge(g)} · RDAP:${escapeHtml(g.rdapCountry || "?")} · CF:${escapeHtml(g.edgeCountry || "?")} · ${escapeHtml(g.city)}, ${escapeHtml(g.countryCode)} · TZ: ${escapeHtml(g.timezone)}`;
       } catch (err) {
         box.innerHTML = `<strong style="color:var(--red);">LỖI:</strong> ${escapeHtml(err.message)}`;
       }
     });
 
-    // Shared anti-leak settings
-    ["selWebrtcMode", "optSyncSysProxy", "optAutoLaunchBrowser", "optKillSwitch", "optSpoofTz", "optSpoofLang", "optSpoofGps", "optAutoReload"].forEach((id) => {
+    // Shared anti-leak, Gatekeeper & Auto-Failover settings
+    ["selWebrtcMode", "selGatekeeperMode", "optAutoFailoverRuntime", "inputFailoverThreshold", "optSyncSysProxy", "optAutoLaunchBrowser", "optKillSwitch", "optStrictKillSwitch", "optSpoofTz", "optSpoofLang", "optSpoofGps", "optAutoReload"].forEach((id) => {
       $(id).addEventListener("change", saveBridgeSettings);
     });
     $("btnSaveBypass").addEventListener("click", saveBridgeSettings);
+    $("btnSaveGatekeeper").addEventListener("click", saveBridgeSettings);
 
     // Profile Modal
     $("btnAddProfile").addEventListener("click", () => openProfileModal(null));
     $("btnCloseProfileModal").addEventListener("click", () => $("profileModal").classList.add("hidden"));
     $("btnCancelProfileModal").addEventListener("click", () => $("profileModal").classList.add("hidden"));
+    $("profEngine").addEventListener("change", () => {
+      $("profCustomPathWrap").classList.toggle("hidden", $("profEngine").value !== "custom");
+    });
+    $("btnRotateSeed").addEventListener("click", () => {
+      $("profSeed").value = generateRandomHexSeed();
+    });
     $("profRaw").addEventListener("input", (e) => {
       const raw = e.target.value.trim();
       if (!raw) return;
@@ -1208,7 +1820,13 @@
         host: $("profHost").value.trim(),
         port: Number($("profPort").value),
         username: $("profUser").value,
-        password: $("profPass").value
+        password: $("profPass").value,
+        browserEngine: $("profEngine").value,
+        customBrowserPath: $("profCustomPath").value.trim(),
+        cdpMode: $("profCdpMode").value,
+        windowSize: $("profWindowSize").value,
+        fingerprintSeed: $("profSeed").value.trim(),
+        fingerprintNoise: $("profFpNoise").checked
       };
       try {
         const res = id
@@ -1263,6 +1881,10 @@
         });
       } else if (action === "deactivate") {
         await deactivateBridge(id);
+      } else if (action === "failover") {
+        await triggerFailover(id, false, null);
+      } else if (action === "failover-same-country") {
+        await triggerFailover(id, true, null);
       } else if (action === "launch") {
         try {
           const next = await apiJson("/bridge/launch-browser", {
@@ -1333,7 +1955,7 @@
             body: JSON.stringify({ profileId: id })
           });
           const g = res.geo;
-          showToast(`OK (${res.detectedProtocol}, ${res.latencyMs}ms): ${countryCodeToFlag(g.countryCode)} ${g.ip} — ${g.city}, ${g.countryCode} (${g.timezone})`, "ok");
+          showToast(`OK (${res.detectedProtocol}, ${res.latencyMs}ms): ${countryCodeToFlag(g.countryCode)} ${g.ip} — ${g.city}, ${g.countryCode} (${g.timezone}) · ${g.riskSummary || g.ipType || ""}`, g.riskLevel === "high" ? "err" : "ok");
         } catch (err) {
           showToast("Test thất bại: " + err.message, "err");
         }

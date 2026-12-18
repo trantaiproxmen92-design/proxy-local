@@ -11,15 +11,15 @@ function Resolve-JavaExe {
     if ($env:JAVA_HOME -and (Test-Path (Join-Path $env:JAVA_HOME "bin\java.exe"))) {
         return (Join-Path $env:JAVA_HOME "bin\java.exe")
     }
-    $cmd = Get-Command java -ErrorAction SilentlyContinue
-    if ($cmd) {
-        return $cmd.Source
-    }
     $candidates = Get-ChildItem "C:\Program Files\Java" -Directory -ErrorAction SilentlyContinue |
         Where-Object { Test-Path (Join-Path $_.FullName "bin\java.exe") } |
         Sort-Object Name -Descending
     if ($candidates) {
         return (Join-Path $candidates[0].FullName "bin\java.exe")
+    }
+    $cmd = Get-Command java -ErrorAction SilentlyContinue
+    if ($cmd) {
+        return $cmd.Source
     }
     throw "Java 17+ not found. Please install JDK 17+ or set JAVA_HOME."
 }

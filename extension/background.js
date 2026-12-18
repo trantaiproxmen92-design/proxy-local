@@ -22,7 +22,7 @@ function buildSpoofPayloadFromState(state) {
   return {
     revision: state.revision || 0,
     enabled,
-    webrtcMode: settings.webrtcMode || "hard_block",
+    webrtcMode: settings.webrtcMode || "native_engine",
     spoofTimezone: settings.spoofTimezone !== false,
     spoofLanguage: settings.spoofLanguage !== false,
     spoofGeolocation: settings.spoofGeolocation !== false,
@@ -131,48 +131,50 @@ async function applyProxyState(state, allowReload = false) {
       addRules
     });
 
-    // 4. Register MAIN + ISOLATED world content scripts at document_start across all frames
+    // 4. Register MAIN + ISOLATED content scripts ONLY for non-native legacy modes (Zero-JS in native_engine!)
     await unregisterSpoofScripts();
-    await chrome.scripting.registerContentScripts([
-      {
-        id: CONTENT_SCRIPT_MAIN_ID,
-        js: ["runtime-config.js", "spoof-main.js"],
-        matches: ["http://*/*", "https://*/*"],
-        excludeMatches: [
-          "http://localhost:8080/__proxy/",
-          "http://127.0.0.1:8080/__proxy/",
-          "http://localhost:8080/__proxy/index.html",
-          "http://127.0.0.1:8080/__proxy/index.html",
-          "http://localhost:8090/__proxy/",
-          "http://127.0.0.1:8090/__proxy/",
-          "http://localhost:8090/__proxy/index.html",
-          "http://127.0.0.1:8090/__proxy/index.html"
-        ],
-        runAt: "document_start",
-        allFrames: true,
-        world: "MAIN",
-        persistAcrossSessions: false
-      },
-      {
-        id: CONTENT_SCRIPT_BRIDGE_ID,
-        js: ["spoof-bridge.js"],
-        matches: ["http://*/*", "https://*/*"],
-        excludeMatches: [
-          "http://localhost:8080/__proxy/",
-          "http://127.0.0.1:8080/__proxy/",
-          "http://localhost:8080/__proxy/index.html",
-          "http://127.0.0.1:8080/__proxy/index.html",
-          "http://localhost:8090/__proxy/",
-          "http://127.0.0.1:8090/__proxy/",
-          "http://localhost:8090/__proxy/index.html",
-          "http://127.0.0.1:8090/__proxy/index.html"
-        ],
-        runAt: "document_start",
-        allFrames: true,
-        world: "ISOLATED",
-        persistAcrossSessions: false
-      }
-    ]);
+    if (spoofPayload.webrtcMode !== "native_engine") {
+      await chrome.scripting.registerContentScripts([
+        {
+          id: CONTENT_SCRIPT_MAIN_ID,
+          js: ["runtime-config.js", "spoof-main.js"],
+          matches: ["http://*/*", "https://*/*"],
+          excludeMatches: [
+            "http://localhost:8080/__proxy/",
+            "http://127.0.0.1:8080/__proxy/",
+            "http://localhost:8080/__proxy/index.html",
+            "http://127.0.0.1:8080/__proxy/index.html",
+            "http://localhost:8090/__proxy/",
+            "http://127.0.0.1:8090/__proxy/",
+            "http://localhost:8090/__proxy/index.html",
+            "http://127.0.0.1:8090/__proxy/index.html"
+          ],
+          runAt: "document_start",
+          allFrames: true,
+          world: "MAIN",
+          persistAcrossSessions: false
+        },
+        {
+          id: CONTENT_SCRIPT_BRIDGE_ID,
+          js: ["spoof-bridge.js"],
+          matches: ["http://*/*", "https://*/*"],
+          excludeMatches: [
+            "http://localhost:8080/__proxy/",
+            "http://127.0.0.1:8080/__proxy/",
+            "http://localhost:8080/__proxy/index.html",
+            "http://127.0.0.1:8080/__proxy/index.html",
+            "http://localhost:8090/__proxy/",
+            "http://127.0.0.1:8090/__proxy/",
+            "http://localhost:8090/__proxy/index.html",
+            "http://127.0.0.1:8090/__proxy/index.html"
+          ],
+          runAt: "document_start",
+          allFrames: true,
+          world: "ISOLATED",
+          persistAcrossSessions: false
+        }
+      ]);
+    }
 
     const badgeText = (spoofPayload.countryCode || "ON").slice(0, 4).toUpperCase();
     await chrome.action.setBadgeText({ text: badgeText });

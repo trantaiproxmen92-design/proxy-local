@@ -31,6 +31,17 @@ public final class GeoProfile {
     private final String resolvedAt;
     private final boolean manualOverride;
 
+    // IP reputation & network classification (populated from GeoIP providers + ASN/ISP + RDAP/Edge cross-checks)
+    private final String asn;
+    private final String org;
+    private final String ipType;      // residential, mobile, hosting, proxy, unknown
+    private final String riskLevel;   // low, medium, high
+    private final List<String> riskFlags;
+    private final String riskSummary;
+    private final String rdapCountry; // ISO-2 registrant country from ARIN/RIR RDAP (e.g. "US", "VN", "CA")
+    private final String rdapOrg;     // Registrant name/address summary from RDAP
+    private final String edgeCountry; // Cloudflare edge loc= country code
+
     public GeoProfile(
             String ip,
             String country,
@@ -52,6 +63,75 @@ public final class GeoProfile {
             String resolvedAt,
             boolean manualOverride
     ) {
+        this(ip, country, countryCode, region, city, isp, timezone, utcOffsetSeconds,
+                latitude, longitude, rawLatitude, rawLongitude, accuracyMeters,
+                locale, languages, acceptLanguage, provider, resolvedAt, manualOverride,
+                "", "", "unknown", "low", List.of(), "Chưa đánh giá IP", "", "", "");
+    }
+
+    public GeoProfile(
+            String ip,
+            String country,
+            String countryCode,
+            String region,
+            String city,
+            String isp,
+            String timezone,
+            int utcOffsetSeconds,
+            double latitude,
+            double longitude,
+            double rawLatitude,
+            double rawLongitude,
+            double accuracyMeters,
+            String locale,
+            List<String> languages,
+            String acceptLanguage,
+            String provider,
+            String resolvedAt,
+            boolean manualOverride,
+            String asn,
+            String org,
+            String ipType,
+            String riskLevel,
+            List<String> riskFlags,
+            String riskSummary
+    ) {
+        this(ip, country, countryCode, region, city, isp, timezone, utcOffsetSeconds,
+                latitude, longitude, rawLatitude, rawLongitude, accuracyMeters,
+                locale, languages, acceptLanguage, provider, resolvedAt, manualOverride,
+                asn, org, ipType, riskLevel, riskFlags, riskSummary, "", "", "");
+    }
+
+    public GeoProfile(
+            String ip,
+            String country,
+            String countryCode,
+            String region,
+            String city,
+            String isp,
+            String timezone,
+            int utcOffsetSeconds,
+            double latitude,
+            double longitude,
+            double rawLatitude,
+            double rawLongitude,
+            double accuracyMeters,
+            String locale,
+            List<String> languages,
+            String acceptLanguage,
+            String provider,
+            String resolvedAt,
+            boolean manualOverride,
+            String asn,
+            String org,
+            String ipType,
+            String riskLevel,
+            List<String> riskFlags,
+            String riskSummary,
+            String rdapCountry,
+            String rdapOrg,
+            String edgeCountry
+    ) {
         this.ip = nonNull(ip);
         this.country = nonNull(country);
         this.countryCode = nonNull(countryCode);
@@ -72,6 +152,15 @@ public final class GeoProfile {
         this.provider = nonNull(provider);
         this.resolvedAt = nonNull(resolvedAt);
         this.manualOverride = manualOverride;
+        this.asn = nonNull(asn);
+        this.org = nonNull(org);
+        this.ipType = (ipType == null || ipType.isBlank()) ? "unknown" : ipType.trim().toLowerCase();
+        this.riskLevel = (riskLevel == null || riskLevel.isBlank()) ? "low" : riskLevel.trim().toLowerCase();
+        this.riskFlags = riskFlags == null ? List.of() : List.copyOf(riskFlags);
+        this.riskSummary = nonNull(riskSummary);
+        this.rdapCountry = nonNull(rdapCountry).trim().toUpperCase();
+        this.rdapOrg = nonNull(rdapOrg);
+        this.edgeCountry = nonNull(edgeCountry).trim().toUpperCase();
     }
 
     public String getIp() {
@@ -150,6 +239,42 @@ public final class GeoProfile {
         return manualOverride;
     }
 
+    public String getAsn() {
+        return asn;
+    }
+
+    public String getOrg() {
+        return org;
+    }
+
+    public String getIpType() {
+        return ipType;
+    }
+
+    public String getRiskLevel() {
+        return riskLevel;
+    }
+
+    public List<String> getRiskFlags() {
+        return riskFlags;
+    }
+
+    public String getRiskSummary() {
+        return riskSummary;
+    }
+
+    public String getRdapCountry() {
+        return rdapCountry;
+    }
+
+    public String getRdapOrg() {
+        return rdapOrg;
+    }
+
+    public String getEdgeCountry() {
+        return edgeCountry;
+    }
+
     public GeoProfile withOverrides(
             String newTimezone,
             String newLocale,
@@ -185,7 +310,9 @@ public final class GeoProfile {
         return new GeoProfile(
                 ip, country, countryCode, region, city, isp,
                 tz, offsetSec, lat, lon, rawLatitude, rawLongitude, acc,
-                loc, langs, al, provider, resolvedAt, true
+                loc, langs, al, provider, resolvedAt, true,
+                asn, org, ipType, riskLevel, riskFlags, riskSummary,
+                rdapCountry, rdapOrg, edgeCountry
         );
     }
 
@@ -210,6 +337,15 @@ public final class GeoProfile {
         map.put("provider", provider);
         map.put("resolvedAt", resolvedAt);
         map.put("manualOverride", manualOverride);
+        map.put("asn", asn);
+        map.put("org", org);
+        map.put("ipType", ipType);
+        map.put("riskLevel", riskLevel);
+        map.put("riskFlags", riskFlags);
+        map.put("riskSummary", riskSummary);
+        map.put("rdapCountry", rdapCountry);
+        map.put("rdapOrg", rdapOrg);
+        map.put("edgeCountry", edgeCountry);
         return map;
     }
 
@@ -223,6 +359,15 @@ public final class GeoProfile {
             for (Object item : list) {
                 if (item != null) {
                     langs.add(String.valueOf(item));
+                }
+            }
+        }
+        List<String> flags = new ArrayList<>();
+        Object rawFlags = map.get("riskFlags");
+        if (rawFlags instanceof List<?> list) {
+            for (Object item : list) {
+                if (item != null) {
+                    flags.add(String.valueOf(item));
                 }
             }
         }
@@ -245,7 +390,16 @@ public final class GeoProfile {
                 JsonCodec.asString(map, "acceptLanguage", "en-US,en;q=0.9"),
                 JsonCodec.asString(map, "provider", ""),
                 JsonCodec.asString(map, "resolvedAt", ""),
-                JsonCodec.asBoolean(map, "manualOverride", false)
+                JsonCodec.asBoolean(map, "manualOverride", false),
+                JsonCodec.asString(map, "asn", ""),
+                JsonCodec.asString(map, "org", ""),
+                JsonCodec.asString(map, "ipType", "unknown"),
+                JsonCodec.asString(map, "riskLevel", "low"),
+                flags,
+                JsonCodec.asString(map, "riskSummary", ""),
+                JsonCodec.asString(map, "rdapCountry", ""),
+                JsonCodec.asString(map, "rdapOrg", ""),
+                JsonCodec.asString(map, "edgeCountry", "")
         );
     }
 

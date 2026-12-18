@@ -829,18 +829,25 @@
             checkGeolocationLive()
           ]);
 
-          // 1. Exit IP check
+          // 1. Exit IP check + IP Risk Scoring
           const browserIp = browserIpInfo && browserIpInfo.ip ? browserIpInfo.ip : (browserIpInfo?.error || "Không truy cập được ipwho.is");
           const ipMatch = Boolean(proxyOn && expectedGeo && browserIp === expectedGeo.ip);
+          const riskLevel = expectedGeo?.riskLevel || "low";
+          const ipTypeMap = { residential: "Residential (ISP)", mobile: "Mobile 4G/5G", hosting: "Hosting / Datacenter", proxy: "Proxy / VPN / Exit" };
+          const ipTypeLabel = ipTypeMap[expectedGeo?.ipType] || "Chưa phân loại";
+          const riskLabel = expectedGeo?.riskSummary || ipTypeLabel;
           setCardResult(
             "cardIp", "vIp",
-            proxyOn ? (ipMatch ? "pass" : "warn") : "info",
-            proxyOn ? (ipMatch ? "PASS · Đúng IP Proxy" : "CHƯA QUA PROXY") : "MẠNG GỐC (OFF)"
+            proxyOn ? (ipMatch ? (riskLevel === "high" ? "warn" : "pass") : "warn") : "info",
+            proxyOn ? (ipMatch ? (riskLevel === "high" ? "PASS IP · RỦI RO CAO" : "PASS · Đúng IP Proxy") : "CHƯA QUA PROXY") : "MẠNG GỐC (OFF)"
           );
           renderKv($("boxIp"), [
             { k: "Trạng thái Bridge", v: proxyOn ? `ĐANG BẬT (${bridgeState.detectedProtocol || "HTTP"}) · :${bp}` : "ĐANG TẮT (Mạng gốc)", copy: proxyOn ? `127.0.0.1:${bp}` : "" },
             { k: "IP Proxy mục tiêu", v: expectedGeo ? `${countryFlag(expectedGeo.countryCode)} ${expectedGeo.ip} (${expectedGeo.city || ""}, ${expectedGeo.countryCode || ""})` : "—", copy: expectedGeo?.ip || "" },
-            { k: "IP trình duyệt hiện tại", v: browserIpInfo?.ip ? `${countryFlag(browserIpInfo.country_code)} ${browserIpInfo.ip} (${browserIpInfo.city || ""}, ${browserIpInfo.country_code || ""})` : browserIp, copy: browserIpInfo?.ip || "" }
+            { k: "IP trình duyệt hiện tại", v: browserIpInfo?.ip ? `${countryFlag(browserIpInfo.country_code)} ${browserIpInfo.ip} (${browserIpInfo.city || ""}, ${browserIpInfo.country_code || ""})` : browserIp, copy: browserIpInfo?.ip || "" },
+            { k: "ASN / Nhà mạng", v: expectedGeo ? [expectedGeo.asn, expectedGeo.isp, expectedGeo.org && expectedGeo.org !== expectedGeo.isp ? expectedGeo.org : ""].filter(Boolean).join(" · ") || "—" : "—" },
+            { k: "ARIN/RIR RDAP & Edge", v: expectedGeo ? `RDAP: ${expectedGeo.rdapCountry || "—"} ${expectedGeo.rdapOrg ? `(${expectedGeo.rdapOrg})` : ""} · CF Edge: ${expectedGeo.edgeCountry || "—"}` : "—" },
+            { k: "Độ sạch IP (IP Risk)", v: expectedGeo ? `${ipTypeLabel} — ${riskLabel}` : "—" }
           ]);
 
           // 2. WebRTC check
@@ -874,9 +881,20 @@
             { k: "Date.toString()", v: now.toString() }
           ]);
 
-          // 4. Language & Accept-Language
+          // 4. Language, Accept-Language & Host VN-Leak Self-Check
           const acceptLangHeader = echoRes?.headers?.["Accept-language"] || echoRes?.headers?.["Accept-Language"] || "(không thấy)";
-          const langMatch = Boolean(proxyOn && expectedGeo && navigator.language === expectedGeo.locale);
+          const intlLocales = [
+            Intl.DateTimeFormat().resolvedOptions().locale,
+            Intl.NumberFormat().resolvedOptions().locale,
+            Intl.Collator().resolvedOptions().locale
+          ];
+          const vnSignals = [];
+          if (/^vi\b|vn/i.test(navigator.language || "")) vnSignals.push("navigator.language");
+          if ((navigator.languages || []).some((l) => /^vi\b/i.test(l))) vnSignals.push("navigator.languages");
+          if (/\bvi\b/i.test(acceptLangHeader)) vnSignals.push("Accept-Language");
+          if (intlLocales.some((l) => /^vi\b/i.test(l || ""))) vnSignals.push("Intl");
+          if (/ho_chi_minh|saigon|indochina|\+0700/i.test(browserTz + " " + now.toString())) vnSignals.push("Timezone");
+          const langMatch = Boolean(proxyOn && expectedGeo && navigator.language === expectedGeo.locale && vnSignals.length === 0);
           setCardResult(
             "cardLang", "vLang",
             proxyOn ? (langMatch ? "pass" : "warn") : "info",
@@ -886,6 +904,8 @@
             { k: "navigator.language", v: navigator.language, copy: navigator.language },
             { k: "navigator.languages", v: (navigator.languages || []).join(", ") },
             { k: "Accept-Language Header", v: acceptLangHeader },
+            { k: "Intl (Date/Num/Collator)", v: intlLocales.join(" / ") },
+            { k: "Dấu vết máy gốc VN", v: vnSignals.length === 0 ? "0 dấu vết VN (Sạch 100%)" : `CẢNH BÁO: ${vnSignals.join(", ")}` },
             { k: "Mục tiêu theo IP Proxy", v: expectedGeo ? `${expectedGeo.locale} (${expectedGeo.acceptLanguage})` : "—" }
           ]);
 
@@ -911,19 +931,22 @@
           // 6. Browser Protection Status
           const cdpInjected = Boolean(window.__PROXY_LOCAL_CDP_ACTIVE__);
           const extInjected = Boolean(window.__PROXY_LOCAL_SPOOF_INSTALLED__);
-          const protectedTab = cdpInjected || extInjected;
           const cdpOn = Boolean(bridgeState?.managedBrowser?.cdpConnected);
+          const zeroCdp = bridgeState?.managedBrowser?.cdpMode === "zero_cdp" || activeProfile?.cdpMode === "zero_cdp";
+          const protectedTab = cdpInjected || extInjected || (cdpOn && geoRes.permState === "granted") || (zeroCdp && ipMatch && webrtcClean);
           const sysOn = Boolean(bridgeState?.systemProxy?.active);
+          const fpNoiseOn = Boolean(activeProfile?.fingerprintNoise || bridgeState?.managedBrowser?.fingerprintNoise);
+          const winSizeText = bridgeState?.managedBrowser?.windowSize || activeProfile?.effectiveWindowSize || `${window.outerWidth}x${window.outerHeight}`;
           setCardResult(
             "cardExt", "vExt",
             proxyOn ? (protectedTab ? "pass" : "warn") : "info",
-            proxyOn ? (protectedTab ? "PASS · Bảo vệ đầy đủ" : "TAB NGOÀI PROXY") : "MẠNG GỐC (OFF)"
+            proxyOn ? (protectedTab ? (zeroCdp ? "PASS · Zero-CDP Native" : "PASS · Bảo vệ đầy đủ") : "TAB NGOÀI PROXY") : "MẠNG GỐC (OFF)"
           );
           renderKv($("boxExt"), [
-            { k: "Trình duyệt Proxy", v: cdpOn ? `${bridgeState.managedBrowser.browserName} (Port :${bp})` : "Chưa kết nối CDP" },
-            { k: "Bảo vệ CDP Native (tab này)", v: cdpInjected ? "Đang hoạt động (WebRTC + TZ + Lang + GPS)" : "Không (tab ngoài trình duyệt Proxy)" },
-            { k: "Extension chống rò rỉ", v: extInjected ? "Đang hoạt động" : "Không bắt buộc (đã có CDP Native)" },
-            { k: "Mạng Windows gốc", v: sysOn ? `Đang đồng bộ System Proxy (${bridgeState.systemProxy.server})` : "Giữ nguyên IP gốc (cô lập theo từng Port)" }
+            { k: "Trình duyệt Proxy", v: (cdpOn || zeroCdp) ? `${bridgeState.managedBrowser.browserName || activeProfile?.browserEngine || "Chrome"} (Port :${bp} · ${winSizeText})` : "Chưa kết nối CDP" },
+            { k: "Chế độ CDP & JS", v: zeroCdp ? "Zero-CDP (Không mở --remote-debugging-port, 0 JS ngoài)" : (fpNoiseOn ? `Emulation-only CDP + Seeded Noise (${activeProfile?.fingerprintSeed || "—"})` : "Emulation-only CDP · Zero-JS Native (0 JS trên site ngoài)") },
+            { k: "Extension chống rò rỉ", v: extInjected ? "Đang hoạt động" : "Không bắt buộc (đã khóa Preferences + Local State + CDP)" },
+            { k: "Mạng Windows gốc", v: sysOn ? `Đang đồng bộ System Proxy (${bridgeState.systemProxy.server})` : "Giữ nguyên IP gốc (cô lập theo Port & Engine)" }
           ]);
 
           // Compute Hero Security Scorecard
@@ -998,6 +1021,13 @@
             label: "GPS",
             val: geoRes.ok ? `${geoRes.lat.toFixed(2)}, ${geoRes.lon.toFixed(2)}` : "Chưa khớp"
           });
+          if (proxyOn && expectedGeo) {
+            chips.push({
+              cls: riskLevel === "high" ? "chip-fail" : (riskLevel === "medium" ? "chip-warn" : "chip-pass"),
+              label: "IP Risk",
+              val: `${ipTypeLabel}${expectedGeo.asn ? ` · ${expectedGeo.asn}` : ""}`
+            });
+          }
 
           const chipsEl = $("scoreChips");
           chipsEl.innerHTML = chips.map((c) => `

@@ -143,6 +143,8 @@
               <button type="button" class="seg-btn active" data-pfilter="all">Tất cả <span id="cntAll" class="muted num">0</span></button>
               <button type="button" class="seg-btn" data-pfilter="on">Đang bật <span id="cntOn" class="muted num">0</span></button>
               <button type="button" class="seg-btn" data-pfilter="off">Đã tắt <span id="cntOff" class="muted num">0</span></button>
+              <button type="button" class="seg-btn" data-pfilter="clean" title="Proxy đã quét và ĐẠT Gatekeeper">Sạch <span id="cntClean" class="muted num">0</span></button>
+              <button type="button" class="seg-btn" data-pfilter="bad" title="Proxy Die, RDAP VN hoặc bị chặn Gatekeeper">Lỗi/VN <span id="cntBad" class="muted num">0</span></button>
             </div>
 
             <div class="segmented" id="viewModeToggle" role="group" aria-label="Kiểu hiển thị">
@@ -163,14 +165,35 @@
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
                 <span id="stopAllText">Tắt tất cả</span>
               </button>
+              <button id="btnRescanAll" class="btn btn-secondary" title="Quét song song 8 luồng toàn bộ Profile đã lưu (GeoIP + RDAP + CF Edge)">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <span>Quét tất cả</span>
+              </button>
+              <button id="btnPruneBad" class="btn btn-danger-outline hidden" title="Xóa nhanh các Profile đang tắt bị Die / RDAP VN / Không đạt Gatekeeper">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                <span id="pruneBadText">Dọn Die / VN</span>
+              </button>
               <button id="btnBulkImport" class="btn btn-secondary">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                <span>Nhập hàng loạt</span>
+                <span>Quét &amp; Nhập hàng loạt</span>
               </button>
               <button id="btnAddProfile" class="btn btn-primary">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
                 <span>Thêm Profile</span>
               </button>
+            </div>
+          </div>
+
+          <!-- Screening & Live Re-scan Progress Bar -->
+          <div id="screeningSummaryBar" class="screening-bar hidden">
+            <span id="screeningGatekeeperChip" class="chip chip-info">Gatekeeper: Sạch vùng Video</span>
+            <span id="screeningStandbyChip" class="chip chip-on">Dự phòng sạch: 0</span>
+            <span id="screeningRdapVnChip" class="chip chip-danger hidden">RDAP VN: 0</span>
+            <span id="screeningDeadChip" class="chip chip-warn hidden">Die: 0</span>
+            <div id="rescanProgressWrap" class="screening-progress-wrap hidden">
+              <div class="progress-track"><div id="rescanProgressFill" class="progress-fill"></div></div>
+              <span id="rescanProgressText" class="mono muted" style="font-size:11.5px; white-space:nowrap;">0/0</span>
+              <button id="btnCancelRescan" type="button" class="btn btn-xs btn-danger-outline">Hủy quét</button>
             </div>
           </div>
 
@@ -203,20 +226,43 @@
             <div id="quickTestResult" class="quick-test-result hidden mono"></div>
           </div>
 
-          <!-- Shared Anti-Leak Protection Settings -->
+          <!-- Shared Anti-Leak, Gatekeeper & Auto-Failover Settings -->
           <div class="card panel-pad">
             <div class="section-head">
-              <h2>Cấu hình Chống rò rỉ &amp; Khôi phục (Áp dụng cho mọi trình duyệt Proxy)</h2>
-              <span class="chip chip-on">CDP Native</span>
+              <h2>Cấu hình Chống rò rỉ, Gatekeeper &amp; Auto-Failover</h2>
+              <span class="chip chip-on">CDP Native · Gatekeeper</span>
             </div>
 
             <div class="settings-split" style="margin-top: 12px;">
               <div class="form-stack">
                 <div class="form-group">
+                  <label for="selGatekeeperMode">Chế độ Gatekeeper chặn Proxy bẩn khi Bật 1-Click</label>
+                  <select id="selGatekeeperMode" class="select">
+                    <option value="region_clean">Sạch vùng Video (Khuyên dùng — chặn RDAP VN / lệch vùng, cho OVH US &amp; CA sạch)</option>
+                    <option value="strict_residential">Siêu sạch Tạo Nick (Chỉ Residential / Mobile — chặn Hosting &amp; Proxy/VPN)</option>
+                    <option value="off">Tắt Gatekeeper (Cho phép bật mọi proxy sống)</option>
+                  </select>
+                </div>
+                <div class="form-row-3">
+                  <div class="form-group">
+                    <label for="inputAllowedCountries">Quốc gia cho phép (ISO-2, trống = mọi nước ≠ VN)</label>
+                    <input id="inputAllowedCountries" type="text" class="input mono" value="US,CA" placeholder="US,CA,GB,AU">
+                  </div>
+                  <div class="form-group">
+                    <label for="inputMaxLatencyMs">Ngưỡng Ping tối đa (ms, 0 = tắt)</label>
+                    <input id="inputMaxLatencyMs" type="number" class="input mono" min="0" max="30000" step="100" value="3500">
+                  </div>
+                  <div class="form-group" style="justify-content:flex-end;">
+                    <label>&nbsp;</label>
+                    <button id="btnSaveGatekeeper" type="button" class="btn btn-sm btn-primary">Lưu bộ lọc</button>
+                  </div>
+                </div>
+                <div class="form-group">
                   <label for="selWebrtcMode">Khoá chống rò rỉ WebRTC 2 lớp</label>
                   <select id="selWebrtcMode" class="select">
-                    <option value="hard_block">Lớp 1 (disable_non_proxied_udp) + Lớp 2 Chặn triệt để Hard Block (Khuyên dùng)</option>
+                    <option value="native_engine">Stealth Engine (disable_non_proxied_udp, 0 JS can thiệp — Khuyên dùng cho Meta/Google)</option>
                     <option value="relay_filter">Lớp 1 (disable_non_proxied_udp) + Lớp 2 Lọc ICE Candidate (chỉ giữ relay)</option>
+                    <option value="hard_block">Lớp 1 (disable_non_proxied_udp) + Lớp 2 Chặn triệt để Hard Block (xóa RTCPeerConnection)</option>
                   </select>
                 </div>
                 <div class="form-group">
@@ -227,18 +273,22 @@
                   </div>
                 </div>
                 <div class="ext-install-note">
-                  <strong>Tách biệt 100% dữ liệu theo Port:</strong> Mỗi Proxy Profile gán một <strong>Port Browser</strong> riêng (<code>9088</code>, <code>9089</code>, <code>9090</code>...) → thư mục riêng <code>out/browser-profiles/port-&lt;port&gt;</code>, cổng CDP riêng và IP/Timezone/Language/GPS riêng biệt hoàn toàn.
+                  <strong>Tách biệt 100% dữ liệu theo Port &amp; Engine:</strong> Mỗi Proxy Profile gán một <strong>Port Browser</strong> riêng (<code>9088</code>, <code>9089</code>, <code>9090</code>...) → thư mục riêng <code>out/browser-profiles/port-&lt;port&gt;-&lt;engine&gt;</code> (ưu tiên Google Chrome chuẩn), Emulation-only CDP tối giản và Gatekeeper kiểm tra chéo GeoIP + ARIN/RDAP + Cloudflare Edge trước khi bật.
                 </div>
               </div>
 
               <div class="checkbox-grid" style="grid-template-columns: 1fr;">
                 <label class="checkbox-item">
                   <input id="optAutoLaunchBrowser" type="checkbox" checked>
-                  <span><strong>Tự mở &amp; hiện cửa sổ trình duyệt theo Port Proxy</strong> (Brave/Chrome/Edge — tắt QUIC, đủ bảo vệ)</span>
+                  <span><strong>Tự mở &amp; hiện cửa sổ trình duyệt theo Port Proxy</strong> (ưu tiên Google Chrome, hỗ trợ Edge/Brave/Custom — tắt QUIC/DoH/prefetch)</span>
                 </label>
                 <label class="checkbox-item">
                   <input id="optKillSwitch" type="checkbox" checked>
                   <span><strong>Kill-Switch Fail-Closed</strong> — Chặn hẳn kết nối nếu proxy die, tuyệt đối không rò IP thật</span>
+                </label>
+                <label class="checkbox-item">
+                  <input id="optStrictKillSwitch" type="checkbox" checked>
+                  <span><strong>Strict Kill-Switch (Chặn DIRECT khi Tắt Proxy)</strong> — Trình duyệt Proxy không bao giờ tự rơi về IP gốc khi tắt phiên</span>
                 </label>
                 <label class="checkbox-item">
                   <input id="optSpoofTz" type="checkbox" checked>
@@ -255,6 +305,10 @@
                 <label class="checkbox-item">
                   <input id="optAutoReload" type="checkbox" checked>
                   <span>Tự reload tab sau khi Bật / Tắt Proxy (khôi phục ngay lập tức)</span>
+                </label>
+                <label class="checkbox-item">
+                  <input id="optAutoFailoverRuntime" type="checkbox">
+                  <span><strong>Auto-Failover ngầm khi đang chạy (cùng quốc gia)</strong> — Mặc định TẮT để bảo vệ nick; khi bật sẽ tự nhảy sang proxy sạch cùng nước sau <input id="inputFailoverThreshold" type="number" class="input mono" min="2" max="10" value="3" style="width:52px; padding:2px 6px; margin:0 4px;"> lỗi liên tiếp</span>
                 </label>
                 <label class="checkbox-item">
                   <input id="optSyncSysProxy" type="checkbox">
@@ -470,18 +524,18 @@
     </div>
   </div>
 
-  <!-- BULK IMPORT PROXIES MODAL -->
+  <!-- BULK PROXY SCANNER & IMPORT MODAL -->
   <div id="bulkModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal card">
+    <div class="modal modal-xl card">
       <div class="modal-header">
-        <h3>Nhập hàng loạt Proxy Profiles</h3>
+        <h3>Quét sàng lọc &amp; Nhập hàng loạt Proxy (8 luồng song song)</h3>
         <button id="btnCloseBulkModal" class="btn-close">&times;</button>
       </div>
       <form id="bulkForm" class="modal-body form-stack">
         <div id="bulkFormError" class="alert-error hidden"></div>
-        <div class="form-row-2">
+        <div class="scan-controls-grid">
           <div class="form-group">
-            <label for="bulkProto">Giao thức mặc định</label>
+            <label for="bulkProto">Giao thức</label>
             <select id="bulkProto" class="select">
               <option value="AUTO">AUTO (HTTP / SOCKS5)</option>
               <option value="HTTP">HTTP / HTTPS</option>
@@ -489,22 +543,111 @@
             </select>
           </div>
           <div class="form-group">
-            <label for="bulkStartPort">Port Browser bắt đầu (tự tăng +1 cho mỗi dòng)</label>
+            <label for="bulkGatekeeperMode">Bộ lọc Gatekeeper</label>
+            <select id="bulkGatekeeperMode" class="select">
+              <option value="region_clean">Sạch vùng Video (chặn RDAP VN)</option>
+              <option value="strict_residential">Siêu sạch Tạo Nick (Res/Mobile)</option>
+              <option value="off">Chỉ kiểm sống (Tắt Gatekeeper)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="bulkAllowedCountries">Quốc gia cho phép</label>
+            <input id="bulkAllowedCountries" type="text" class="input mono" value="US,CA" placeholder="US,CA (trống = ≠ VN)">
+          </div>
+          <div class="form-group">
+            <label for="bulkMaxLatency">Max Ping (ms, 0=tắt)</label>
+            <input id="bulkMaxLatency" type="number" class="input mono" min="0" max="30000" step="100" value="3500">
+          </div>
+          <div class="form-group">
+            <label for="bulkStartPort">Port bắt đầu (+1)</label>
             <input id="bulkStartPort" type="number" class="input mono" min="1024" max="65535" value="9090" required>
           </div>
         </div>
+
         <div class="form-group">
           <div class="section-head">
-            <label for="bulkTextarea">Danh sách Proxy (mỗi dòng 1 proxy)</label>
-            <span id="bulkLineCount" class="chip chip-info">0 dòng hợp lệ</span>
+            <label for="bulkTextarea">Dán danh sách Proxy (50–100+ dòng: <code>host:port:user:pass</code> hoặc <code>socks5://...</code>)</label>
+            <span id="bulkLineCount" class="chip chip-info">0 dòng</span>
           </div>
-          <textarea id="bulkTextarea" class="textarea mono" rows="9" placeholder="198.51.100.10:8080:user1:pass1&#10;198.51.100.11:8080:user2:pass2&#10;socks5://user3:pass3@198.51.100.12:1080"></textarea>
+          <textarea id="bulkTextarea" class="textarea mono" rows="6" placeholder="198.51.100.10:8080:user1:pass1&#10;198.51.100.11:8080:user2:pass2&#10;socks5://user3:pass3@198.51.100.12:1080"></textarea>
         </div>
+
+        <div class="btn-row">
+          <button type="button" id="btnStartBulkScan" class="btn btn-primary">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>Quét lọc ngay (8 luồng)</span>
+          </button>
+          <button type="button" id="btnCancelBulkScan" class="btn btn-danger-outline hidden">Hủy quét</button>
+          <div class="toolbar-spacer"></div>
+          <button type="submit" id="btnSubmitBulk" class="btn btn-secondary">Import thẳng (không quét)</button>
+        </div>
+
+        <!-- Live Scan Progress & Results -->
+        <div id="bulkScanPanel" class="form-stack hidden" style="margin-top:4px;">
+          <div class="screening-bar" style="margin-bottom:0;">
+            <span id="scanStatProgress" class="chip chip-info mono">0 / 0</span>
+            <span id="scanStatPass" class="chip chip-on mono">ĐẠT: 0</span>
+            <span id="scanStatBlocked" class="chip chip-danger mono">CHẶN: 0</span>
+            <span id="scanStatDead" class="chip chip-warn mono">DIE: 0</span>
+            <div class="screening-progress-wrap">
+              <div class="progress-track"><div id="bulkScanProgressFill" class="progress-fill"></div></div>
+            </div>
+            <div class="segmented" id="bulkScanFilter" role="group">
+              <button type="button" class="seg-btn active" data-sfilter="all">Tất cả</button>
+              <button type="button" class="seg-btn" data-sfilter="pass">ĐẠT</button>
+              <button type="button" class="seg-btn" data-sfilter="blocked">Chặn</button>
+              <button type="button" class="seg-btn" data-sfilter="dead">Die</button>
+            </div>
+          </div>
+
+          <div class="scan-results-wrap">
+            <table class="scan-table">
+              <thead>
+                <tr>
+                  <th style="width:36px;">#</th>
+                  <th>Proxy</th>
+                  <th>Exit IP / Proto</th>
+                  <th>GeoIP / RDAP / CF</th>
+                  <th>Loại IP</th>
+                  <th style="width:74px; text-align:right;">Ping</th>
+                  <th>Kết luận Gatekeeper</th>
+                </tr>
+              </thead>
+              <tbody id="bulkScanBody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <div class="modal-footer">
-          <button type="button" id="btnCancelBulkModal" class="btn btn-secondary">Hủy</button>
-          <button type="submit" id="btnSubmitBulk" class="btn btn-primary">Import tất cả</button>
+          <button type="button" id="btnCancelBulkModal" class="btn btn-secondary">Đóng</button>
+          <button type="button" id="btnCopyPassedScan" class="btn btn-secondary hidden">Copy list ĐẠT</button>
+          <button type="button" id="btnImportPassedScan" class="btn btn-emerald hidden">Import dòng ĐẠT (0)</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- GATEKEEPER BLOCKED MODAL (HTTP 409) -->
+  <div id="gatekeeperModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg card">
+      <div class="modal-header">
+        <h3 style="color: var(--red);">Gatekeeper đã chặn bật Proxy rủi ro</h3>
+        <button id="btnCloseGatekeeperModal" class="btn-close">&times;</button>
+      </div>
+      <div class="modal-body form-stack">
+        <div id="gkProxyHeader" class="kv-box mono"></div>
+        <div>
+          <h4 style="margin:0 0 6px; font-size:11.5px; color:var(--text-muted); text-transform:uppercase;">Lý do chặn</h4>
+          <ul id="gkReasonsList" class="gatekeeper-reasons"></ul>
+        </div>
+        <div id="gkStandbyBox" class="standby-preview hidden"></div>
+        <div id="gkNoStandbyNote" class="muted hidden" style="font-size:12.5px;">Chưa có proxy dự phòng sạch nào trong danh sách (hãy bấm <strong>Quét tất cả</strong> hoặc <strong>Quét &amp; Nhập hàng loạt</strong>).</div>
+        <div class="modal-footer">
+          <button type="button" id="btnGkClose" class="btn btn-secondary">Đóng an toàn</button>
+          <button type="button" id="btnGkForce" class="btn btn-danger-outline">Vẫn ép bật (Force)</button>
+          <button type="button" id="btnGkFailover" class="btn btn-emerald hidden">Tự nhảy sang proxy sạch</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -565,6 +708,60 @@
           <label for="profPass">Password (tuỳ chọn)</label>
           <input id="profPass" type="text" class="input mono" placeholder="password">
         </div>
+
+        <hr style="border:none; border-top:1px solid var(--border); margin:4px 0;">
+        <div class="muted" style="font-size:11.5px; font-weight:650; text-transform:uppercase; letter-spacing:0.04em;">Cấu hình Trình duyệt &amp; Anti-Detect riêng cho Profile</div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="profEngine">Engine Trình duyệt</label>
+            <select id="profEngine" class="select">
+              <option value="auto">Tự động (Ưu tiên Google Chrome)</option>
+              <option value="chrome">Google Chrome</option>
+              <option value="edge">Microsoft Edge</option>
+              <option value="brave">Brave Browser (Shields farbling)</option>
+              <option value="custom">Custom Binary (Camoufox / Chromium patch)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="profCdpMode">Chế độ CDP</label>
+            <select id="profCdpMode" class="select">
+              <option value="emulation_only">Emulation-only CDP (Khuyên dùng, 0 JS ngoài)</option>
+              <option value="zero_cdp">Zero-CDP (Không mở --remote-debugging-port)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="profCustomPathWrap" class="form-group hidden">
+          <label for="profCustomPath">Đường dẫn file thực thi (.exe)</label>
+          <input id="profCustomPath" type="text" class="input mono" placeholder="C:\Tools\camoufox\camoufox.exe">
+        </div>
+
+        <div class="form-row-2">
+          <div class="form-group">
+            <label for="profWindowSize">Kích thước cửa sổ (--window-size)</label>
+            <select id="profWindowSize" class="select mono">
+              <option value="auto">Tự động theo Seed</option>
+              <option value="1366x768">1366x768</option>
+              <option value="1440x900">1440x900</option>
+              <option value="1536x864">1536x864</option>
+              <option value="1600x900">1600x900</option>
+              <option value="1920x1080">1920x1080</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="profSeed">Fingerprint Seed (cố định theo profile)</label>
+            <div style="display:flex; gap:6px;">
+              <input id="profSeed" type="text" class="input mono" style="flex:1;" placeholder="Tự sinh 16 hex">
+              <button type="button" id="btnRotateSeed" class="btn btn-sm btn-secondary" title="Sinh seed mới">Xoay Seed</button>
+            </div>
+          </div>
+        </div>
+
+        <label class="checkbox-item">
+          <input id="profFpNoise" type="checkbox">
+          <span><strong>Bật Deterministic Seeded Noise</strong> (Canvas 2D + WebGL readPixels + Audio + ClientRects theo Seed — mặc định TẮT để giữ Zero-JS Native)</span>
+        </label>
 
         <div class="modal-footer">
           <button type="button" id="btnCancelProfileModal" class="btn btn-secondary">Hủy</button>

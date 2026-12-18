@@ -1,8 +1,13 @@
 package com.proxylocal;
 
+import com.proxylocal.bridge.BrowserController;
+import com.proxylocal.bridge.GeoIpResolver;
+import com.proxylocal.bridge.GeoProfile;
 import com.proxylocal.bridge.LocaleMapper;
+import com.proxylocal.bridge.ProxyGatekeeper;
 import com.proxylocal.bridge.ProxyProfile;
 import com.proxylocal.bridge.ProxyProfileStore;
+import com.proxylocal.bridge.ProxyScanSnapshot;
 import com.proxylocal.bridge.UpstreamTunnel;
 import com.proxylocal.config.ConfigStore;
 import com.proxylocal.config.ProxyRoute;
@@ -47,6 +52,8 @@ public final class ProxyEndToEndTest {
         testJsonCodec();
         testRouteMatchingAndValidation();
         testProxyProfileParserAndLocaleMapper();
+        testGatekeeperAndScanSnapshotPersistence();
+        testBrowserWebRtcPreferencePatch();
         testLiveProxyAndBridgeEndToEnd();
         System.out.println("=== ALL " + passed + " TEST CASES PASSED ===");
     }
@@ -118,7 +125,156 @@ public final class ProxyEndToEndTest {
         LocaleMapper.LocaleSpec jp = LocaleMapper.forCountry("JP");
         assertEquals("ja-JP", jp.primaryLocale(), "JP locale");
         assertTrue(jp.acceptLanguage().startsWith("ja-JP,ja;q=0.9"), "JP Accept-Language");
-        pass("ProxyProfile parser (host:port:user:pass & URI) & LocaleMapper");
+
+        // Legacy profile JSON migration + per-profile stealth fields round-trip
+        Map<String, Object> legacyMap = Map.of(
+                "id", "legacy01", "name", "Old Profile", "protocol", "HTTP",
+                "host", "10.0.0.1", "port", 8080, "localPort", 9091
+        );
+        ProxyProfile migratedA = ProxyProfile.fromMap(legacyMap);
+        ProxyProfile migratedB = ProxyProfile.fromMap(legacyMap);
+        assertEquals("auto", migratedA.getBrowserEngine(), "default engine auto (Chrome priority)");
+        assertEquals("emulation_only", migratedA.getCdpMode(), "default cdpMode emulation_only");
+        assertEquals(false, migratedA.isFingerprintNoise(), "default Zero-JS (fingerprintNoise=false)");
+        assertEquals(migratedA.getFingerprintSeed(), migratedB.getFingerprintSeed(), "deterministic seed migration");
+        assertEquals("auto", migratedA.getWindowSize(), "default windowSize auto");
+        assertTrue(migratedA.resolveEffectiveWindowSize()[0] >= 1366, "valid effective window width");
+
+        ProxyProfile customProf = ProxyProfile.fromMap(Map.ofEntries(
+                Map.entry("id", "cust01"), Map.entry("name", "Custom"), Map.entry("protocol", "SOCKS5"),
+                Map.entry("host", "1.2.3.4"), Map.entry("port", 1080), Map.entry("localPort", 9099),
+                Map.entry("browserEngine", "brave"), Map.entry("cdpMode", "zero_cdp"),
+                Map.entry("fingerprintNoise", true), Map.entry("fingerprintSeed", "deadbeef12345678"),
+                Map.entry("windowSize", "1440x900")
+        ));
+        assertEquals("brave", customProf.getBrowserEngine(), "explicit brave engine");
+        assertTrue(customProf.isZeroCdp(), "zero_cdp parsed");
+        assertTrue(customProf.isFingerprintNoise(), "fingerprintNoise true");
+        assertEquals("deadbeef12345678", customProf.getFingerprintSeed(), "explicit seed preserved");
+        assertEquals(1440, customProf.resolveEffectiveWindowSize()[0], "explicit window width");
+        assertEquals(900, customProf.resolveEffectiveWindowSize()[1], "explicit window height");
+
+        // IP Risk Scoring classifier
+        GeoIpResolver.IpRiskAssessment resClean = GeoIpResolver.classifyIpRisk("Comcast Cable", "Comcast", "AS7922", false, false, false);
+        assertEquals("residential", resClean.ipType(), "residential ipType");
+        assertEquals("low", resClean.riskLevel(), "residential riskLevel low");
+
+        GeoIpResolver.IpRiskAssessment resMob = GeoIpResolver.classifyIpRisk("T-Mobile USA", "T-Mobile", "AS21928", false, false, true);
+        assertEquals("mobile", resMob.ipType(), "mobile ipType");
+
+        GeoIpResolver.IpRiskAssessment resHost = GeoIpResolver.classifyIpRisk("Example Cloud LLC", "Example Org", "AS64512", true, false, false);
+        assertEquals("hosting", resHost.ipType(), "hosting ipType");
+        assertEquals("medium", resHost.riskLevel(), "hosting riskLevel medium");
+
+        GeoIpResolver.IpRiskAssessment resProxy = GeoIpResolver.classifyIpRisk("M247", "M247", "AS9009", true, true, false);
+        assertEquals("proxy", resProxy.ipType(), "proxy ipType");
+        assertEquals("high", resProxy.riskLevel(), "proxy riskLevel high");
+
+        // ARIN RDAP vCard VN registrant mismatch detection
+        Map<String, Object> rdapSample = JsonCodec.parseObject(
+                "{\"handle\":\"NET-198-51-100-0-1\",\"entities\":[{\"handle\":\"C00000001\",\"roles\":[\"registrant\"],"
+                        + "\"vcardArray\":[\"vcard\",[[\"version\",{},\"text\",\"4.0\"],[\"fn\",{},\"text\",\"Private Customer\"],"
+                        + "[\"adr\",{\"label\":\"Private Residence\\nSample District\\n\\n420000\\nViet Nam\"},\"text\",[\"\",\"\",\"\",\"\",\"\",\"\",\"\"]]]]}]}");
+        GeoIpResolver.RdapInfo rdapParsed = GeoIpResolver.parseRdapRegistrant(rdapSample);
+        assertEquals("VN", rdapParsed.countryCode(), "RDAP registrant VN extracted");
+        assertTrue(rdapParsed.registrantSummary().contains("Sample District"), "RDAP summary preserved");
+        GeoIpResolver.IpRiskAssessment resMismatch = GeoIpResolver.classifyIpRisk(
+                "Example Hosting LLC", "Private Customer", "AS64512", true, false, false, "US", rdapParsed.countryCode(), "US");
+        assertEquals("high", resMismatch.riskLevel(), "RDAP VN mismatch escalated to high risk");
+        assertTrue(resMismatch.flags().contains("rdap_country_mismatch") && resMismatch.flags().contains("rdap_vn_registrant"),
+                "RDAP VN mismatch flags set");
+
+        pass("ProxyProfile parser, stealth migration, LocaleMapper & IP Risk + RDAP mismatch classifier");
+    }
+
+    private static void testGatekeeperAndScanSnapshotPersistence() throws Exception {
+        // 1. Snapshot representing GeoIP=US, RDAP=VN, CF=US, hosting
+        ProxyScanSnapshot rdapVnSnap = new ProxyScanSnapshot(
+                true, "2026-12-17T10:00:00Z", "HTTP", 1200L,
+                "198.51.100.91", "United States", "US", "California", "San Jose", "America/Los_Angeles",
+                "Example Hosting LLC", "AS64512", "hosting", "high",
+                List.of("hosting_dc", "rdap_country_mismatch", "rdap_vn_registrant"),
+                "RDAP VN mismatch", "VN", "Private Customer (Sample District, Viet Nam)", "US", ""
+        );
+        ProxyGatekeeper.GatekeeperResult vnInRegion = ProxyGatekeeper.evaluate(rdapVnSnap, "region_clean", "US,CA", 3500);
+        assertEquals(false, vnInRegion.passed(), "RDAP=VN blocked in region_clean");
+        assertTrue(vnInRegion.codes().contains("rdap_vn"), "rdap_vn code present");
+        ProxyGatekeeper.GatekeeperResult vnInOff = ProxyGatekeeper.evaluate(rdapVnSnap, "off", "US,CA", 3500);
+        assertEquals(true, vnInOff.passed(), "RDAP=VN allowed when gatekeeperMode=off");
+
+        // 2. Snapshot representing clean-region US hosting (GeoIP=US, RDAP=US, CF=US, hosting)
+        ProxyScanSnapshot ovhUsSnap = new ProxyScanSnapshot(
+                true, "2026-12-17T10:00:00Z", "SOCKS5", 1300L,
+                "203.0.113.226", "United States", "US", "Oregon", "Portland", "America/Los_Angeles",
+                "OVH SAS", "AS16276", "hosting", "medium",
+                List.of("hosting_dc"),
+                "Hosting US", "US", "OVH US LLC (Reston, VA, United States)", "US", ""
+        );
+        ProxyGatekeeper.GatekeeperResult ovhRegion = ProxyGatekeeper.evaluate(ovhUsSnap, "region_clean", "US,CA", 3500);
+        assertEquals(true, ovhRegion.passed(), "OVH US passes region_clean (Video preset)");
+        ProxyGatekeeper.GatekeeperResult ovhStrict = ProxyGatekeeper.evaluate(ovhUsSnap, "strict_residential", "US,CA", 3500);
+        assertEquals(false, ovhStrict.passed(), "OVH US blocked in strict_residential");
+        assertTrue(ovhStrict.codes().contains("hosting_blocked"), "hosting_blocked code present");
+
+        // 3. Clean Residential US passes BOTH presets
+        ProxyScanSnapshot resUsSnap = new ProxyScanSnapshot(
+                true, "2026-12-17T10:00:00Z", "HTTP", 850L,
+                "192.0.2.10", "United States", "US", "Texas", "Austin", "America/Chicago",
+                "Example Residential ISP", "AS64513", "residential", "low",
+                List.of(), "Residential US", "US", "Example Residential ISP (US)", "US", ""
+        );
+        assertTrue(ProxyGatekeeper.evaluate(resUsSnap, "region_clean", "US,CA", 3500).passed(), "Res US passes region_clean");
+        assertTrue(ProxyGatekeeper.evaluate(resUsSnap, "strict_residential", "US,CA", 3500).passed(), "Res US passes strict_residential");
+
+        // 4. Allowed countries & latency threshold
+        ProxyScanSnapshot deSnap = new ProxyScanSnapshot(
+                true, "2026-12-17T10:00:00Z", "HTTP", 4200L,
+                "192.0.2.44", "Germany", "DE", "Hesse", "Frankfurt", "Europe/Berlin",
+                "Example DE ISP", "AS64514", "residential", "low",
+                List.of(), "Res DE", "DE", "Example DE ISP (DE)", "DE", ""
+        );
+        ProxyGatekeeper.GatekeeperResult deBlocked = ProxyGatekeeper.evaluate(deSnap, "region_clean", "US,CA", 3500);
+        assertEquals(false, deBlocked.passed(), "DE blocked by US,CA + latency");
+        assertTrue(deBlocked.codes().contains("country_not_allowed") && deBlocked.codes().contains("high_latency"),
+                "country_not_allowed and high_latency codes");
+        assertTrue(ProxyGatekeeper.evaluate(deSnap, "region_clean", "", 0).passed(),
+                "DE passes when allowedCountries is blank (any non-VN) and maxLatencyMs=0");
+
+        // 5. Dead proxy always fails
+        ProxyScanSnapshot deadSnap = ProxyScanSnapshot.fromError("Connection refused", 500L);
+        assertEquals(false, ProxyGatekeeper.evaluate(deadSnap, "off", "", 0).passed(), "dead proxy blocked even when mode=off");
+
+        // 6. Store persistence of lastScan & preservation on non-endpoint edits
+        Path tmpDir = Files.createTempDirectory("proxy-local-gk-store-");
+        Path storePath = tmpDir.resolve("proxy-profiles.json");
+        try {
+            ProxyProfileStore store = new ProxyProfileStore(storePath);
+            assertEquals("region_clean", store.getSettings().gatekeeperMode, "default gatekeeperMode");
+            assertEquals("US,CA", store.getSettings().allowedCountries, "default allowedCountries");
+            assertEquals(3500, store.getSettings().maxScanLatencyMs, "default maxScanLatencyMs");
+            assertEquals(false, store.getSettings().autoFailoverOnRuntime, "default autoFailoverOnRuntime=false");
+
+            ProxyProfile p = store.addOrUpdateProfile(new ProxyProfile("gk1", "OVH US", "SOCKS5", "203.0.113.226", 55556, "u", "p", 9101));
+            store.updateProfileScanSnapshot(p.getId(), ovhUsSnap);
+
+            // Reload from disk and verify lastScan round-trip
+            ProxyProfileStore reloaded = new ProxyProfileStore(storePath);
+            ProxyProfile loaded = reloaded.findById("gk1").orElseThrow();
+            assertTrue(loaded.getLastScan() != null && loaded.getLastScan().ok, "lastScan persisted on disk");
+            assertEquals("US", loaded.getLastScan().rdapCountry, "lastScan rdapCountry persisted");
+            assertEquals(1300L, loaded.getLastScan().latencyMs, "lastScan latencyMs persisted");
+
+            // Rename without changing host/port preserves lastScan; changing host clears stale lastScan
+            ProxyProfile renamed = reloaded.addOrUpdateProfile(new ProxyProfile("gk1", "OVH US Renamed", "SOCKS5", "203.0.113.226", 55556, "u", "p", 9101));
+            assertTrue(renamed.getLastScan() != null && "203.0.113.226".equals(renamed.getLastScan().ip), "lastScan preserved on rename");
+            ProxyProfile changedHost = reloaded.addOrUpdateProfile(new ProxyProfile("gk1", "Other Host", "SOCKS5", "198.51.100.99", 55556, "u", "p", 9101));
+            assertTrue(changedHost.getLastScan() == null, "stale lastScan cleared when host changes");
+        } finally {
+            Files.deleteIfExists(storePath);
+            Files.deleteIfExists(tmpDir);
+        }
+
+        pass("ProxyGatekeeper policies (region_clean vs strict_residential), RDAP=VN block & lastScan JSON persistence");
     }
 
     @SuppressWarnings("unchecked")
@@ -270,6 +426,22 @@ public final class ProxyEndToEndTest {
             int secondPort = ((Number) addedProf.get("localPort")).intValue();
             assertTrue(secondPort >= 8888 && secondPort != 9088, "distinct localPort auto-assigned: " + secondPort);
 
+            // Update profile with per-profile stealth fields and verify persistence
+            String addedId = String.valueOf(addedProf.get("id"));
+            String originalSeed = String.valueOf(addedProf.get("fingerprintSeed"));
+            HttpResponse<String> updProfRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/profiles/" + addedId))
+                            .header("Content-Type", "application/json")
+                            .PUT(HttpRequest.BodyPublishers.ofString("{\"name\":\"Second Proxy Stealth\",\"host\":\"1.2.3.4\",\"port\":8080,\"localPort\":" + secondPort + ",\"browserEngine\":\"chrome\",\"cdpMode\":\"emulation_only\",\"fingerprintNoise\":true,\"windowSize\":\"1440x900\"}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, updProfRes.statusCode(), "PUT profile stealth settings 200");
+            Map<String, Object> updProf = (Map<String, Object>) JsonCodec.parseObject(updProfRes.body()).get("profile");
+            assertEquals("chrome", updProf.get("browserEngine"), "persisted browserEngine");
+            assertEquals(Boolean.TRUE, updProf.get("fingerprintNoise"), "persisted fingerprintNoise");
+            assertEquals("1440x900", updProf.get("windowSize"), "persisted windowSize");
+            assertEquals(originalSeed, updProf.get("fingerprintSeed"), "seed preserved when omitted in PUT");
+
             // Bulk import 2 dummy profiles with sequential auto-assigned ports
             HttpResponse<String> bulkRes = client.send(
                     HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/profiles/bulk"))
@@ -292,10 +464,82 @@ public final class ProxyEndToEndTest {
             assertEquals(Boolean.FALSE, bridgeState.get("enabled"), "bridge initially off");
             assertEquals(0L, bridgeState.get("activeCount"), "activeCount initially 0");
             assertTrue(bridgeState.containsKey("sessions"), "multi-session map present");
+            assertTrue(bridgeState.containsKey("screening"), "screening summary present");
             Map<String, Object> extInfo = (Map<String, Object>) bridgeState.get("extension");
             assertEquals(Boolean.TRUE, extInfo.get("connected"), "extension heartbeat recorded");
             assertTrue(Files.exists(tempExtConfig), "extension runtime-config.js generated");
             pass("Bridge REST API multi-session state, distinct localPort assignment & runtime-config.js sync");
+
+            // B2. Gatekeeper settings PUT, Standby candidate ranking, Bulk Scan API & Prune API
+            HttpResponse<String> setGkRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/settings"))
+                            .header("Content-Type", "application/json")
+                            .PUT(HttpRequest.BodyPublishers.ofString("{\"gatekeeperMode\":\"region_clean\",\"allowedCountries\":\"US, CA\",\"maxScanLatencyMs\":3500,\"autoFailoverOnRuntime\":false,\"failoverFailureThreshold\":3}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, setGkRes.statusCode(), "PUT bridge settings Gatekeeper 200");
+            Map<String, Object> savedSettings = (Map<String, Object>) JsonCodec.parseObject(setGkRes.body()).get("settings");
+            assertEquals("region_clean", savedSettings.get("gatekeeperMode"), "persisted gatekeeperMode");
+            assertEquals("US,CA", savedSettings.get("allowedCountries"), "normalized allowedCountries");
+
+            // Seed lastScan snapshots onto the 3 saved profiles: 1 clean US, 1 RDAP=VN, 1 dead
+            String cleanId = String.valueOf(bulkAdded.get(0).get("id"));
+            String vnId = String.valueOf(bulkAdded.get(1).get("id"));
+            profileStore.updateProfileScanSnapshot(cleanId, new ProxyScanSnapshot(
+                    true, "2026-12-17T10:00:00Z", "SOCKS5", 900L,
+                    "203.0.113.226", "United States", "US", "Oregon", "Portland", "America/Los_Angeles",
+                    "OVH SAS", "AS16276", "hosting", "medium", List.of("hosting_dc"), "OVH US", "US", "OVH US LLC", "US", ""));
+            profileStore.updateProfileScanSnapshot(vnId, new ProxyScanSnapshot(
+                    true, "2026-12-17T10:00:00Z", "HTTP", 1100L,
+                    "198.51.100.91", "United States", "US", "California", "San Jose", "America/Los_Angeles",
+                    "Example Hosting", "AS64512", "hosting", "high", List.of("hosting_dc", "rdap_country_mismatch", "rdap_vn_registrant"),
+                    "RDAP VN", "VN", "Viet Nam", "US", ""));
+            profileStore.updateProfileScanSnapshot(addedId, ProxyScanSnapshot.fromError("Connection refused", 400L));
+
+            HttpResponse<String> standbyRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/standby")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, standbyRes.statusCode(), "GET standby 200");
+            List<Map<String, Object>> candidates = (List<Map<String, Object>>) JsonCodec.parseObject(standbyRes.body()).get("candidates");
+            assertEquals(1, candidates.size(), "only 1 clean standby candidate (RDAP=VN & dead excluded)");
+            assertEquals(cleanId, candidates.get(0).get("id"), "clean US standby ranked #1");
+
+            // Prune dead + RDAP VN profiles while preserving clean US standby
+            HttpResponse<String> pruneRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/profiles/prune"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"mode\":\"dead_and_bad\"}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, pruneRes.statusCode(), "POST prune 200");
+            Map<String, Object> pruneBody = JsonCodec.parseObject(pruneRes.body());
+            assertEquals(2L, pruneBody.get("deletedCount"), "pruned dead + RDAP=VN (2 profiles)");
+            assertTrue(profileStore.findById(cleanId).isPresent(), "clean standby survived prune");
+            assertTrue(profileStore.findById(vnId).isEmpty() && profileStore.findById(addedId).isEmpty(), "bad profiles deleted");
+
+            // Bulk Scan job start + poll + cancel (syntax error + unreachable localhost port 1)
+            HttpResponse<String> scanStartRes = client.send(
+                    HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/scan/start"))
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{\"text\":\"badline\\n127.0.0.1:1:u:p\",\"protocol\":\"HTTP\",\"concurrency\":2}"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertEquals(202, scanStartRes.statusCode(), "POST scan/start 202");
+            Map<String, Object> scanJob = JsonCodec.parseObject(scanStartRes.body());
+            String jobId = String.valueOf(scanJob.get("jobId"));
+            assertTrue(jobId.startsWith("scan-"), "valid scan jobId");
+            long deadline = System.currentTimeMillis() + 8000L;
+            while (System.currentTimeMillis() < deadline) {
+                HttpResponse<String> poll = client.send(
+                        HttpRequest.newBuilder(URI.create(baseUrl + "/__proxy/api/bridge/scan/" + jobId)).GET().build(),
+                        HttpResponse.BodyHandlers.ofString());
+                scanJob = JsonCodec.parseObject(poll.body());
+                if (!"running".equals(scanJob.get("status"))) break;
+                Thread.sleep(100L);
+            }
+            assertEquals("completed", scanJob.get("status"), "scan job completed cleanly");
+            assertEquals(2L, scanJob.get("deadCount"), "both invalid/unreachable entries marked dead");
+            pass("Gatekeeper settings API, Standby ranking, Bulk Prune & Bulk Scanner job lifecycle");
 
             // C. Local Forward Proxy Bridge dynamic rebind + silent auth CONNECT tunnel
             int reboundPort;
@@ -334,7 +578,15 @@ public final class ProxyEndToEndTest {
                 assertTrue(bridgeHdr.startsWith("HTTP/1.1 502"), "kill-switch blocked dead upstream with 502");
             }
             proxy.getBridgeController().deactivate();
-            pass("Kill-Switch Fail-Closed (502, zero fallback to real network)");
+            // Strict Kill-Switch (default ON): external CONNECT must return 503 even when proxy is OFF (no DIRECT IP leak)
+            try (Socket clientToBridge = new Socket("127.0.0.1", bridgePort)) {
+                clientToBridge.setSoTimeout(5000);
+                clientToBridge.getOutputStream().write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n".getBytes(StandardCharsets.ISO_8859_1));
+                clientToBridge.getOutputStream().flush();
+                String bridgeHdr = UpstreamTunnel.readHttpHeaderBlock(clientToBridge.getInputStream());
+                assertTrue(bridgeHdr.startsWith("HTTP/1.1 503"), "strict kill-switch blocked direct fallback with 503");
+            }
+            pass("Kill-Switch Fail-Closed (502 dead upstream + 503 strict block when OFF)");
 
             // E. Dynamic Reverse Proxy Route CRUD + POST + CORS + SSE
             String createPayload = JsonCodec.stringify(Map.of(
@@ -433,6 +685,108 @@ public final class ProxyEndToEndTest {
             Files.deleteIfExists(tempProfiles);
             Files.deleteIfExists(tempExtConfig);
             Files.deleteIfExists(tempDir);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void testBrowserWebRtcPreferencePatch() throws Exception {
+        Path tempProfile = Files.createTempDirectory("proxy-local-webrtc-pref-");
+        Path defaultDir = tempProfile.resolve("Default");
+        Path prefsFile = defaultDir.resolve("Preferences");
+        Path localStateFile = tempProfile.resolve("Local State");
+        try {
+            Files.createDirectories(defaultDir);
+            Files.writeString(prefsFile, "{\"browser\":{\"check_default_browser\":false},\"webrtc\":{\"custom_flag\":true}}", StandardCharsets.UTF_8);
+            Files.writeString(localStateFile, "{\"os_crypt\":{\"encrypted_key\":\"KEEP_ME\"}}", StandardCharsets.UTF_8);
+
+            GeoProfile jpGeo = new GeoProfile(
+                    "203.0.113.5", "Japan", "JP", "Tokyo", "Tokyo", "Example ISP",
+                    "Asia/Tokyo", 32400, 35.68, 139.76, 35.68, 139.76, 25.0,
+                    "ja-JP", List.of("ja-JP", "ja", "en-US", "en"), "ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7",
+                    "test", "2026-01-01T00:00:00Z", false
+            );
+            BrowserController.ensureProfilePreferences(tempProfile, jpGeo);
+
+            Map<String, Object> parsed = JsonCodec.parseObject(Files.readString(prefsFile, StandardCharsets.UTF_8));
+            Map<String, Object> browser = (Map<String, Object>) parsed.get("browser");
+            assertEquals(Boolean.FALSE, browser.get("check_default_browser"), "existing pref preserved");
+
+            Map<String, Object> webrtc = (Map<String, Object>) parsed.get("webrtc");
+            assertEquals("disable_non_proxied_udp", webrtc.get("ip_handling_policy"), "webrtc ip policy");
+            assertEquals(Boolean.FALSE, webrtc.get("multiple_routes_enabled"), "webrtc multiple_routes_enabled");
+            assertEquals(Boolean.FALSE, webrtc.get("nonproxied_udp_enabled"), "webrtc nonproxied_udp_enabled");
+            assertEquals(Boolean.TRUE, webrtc.get("custom_flag"), "existing webrtc subkey preserved");
+
+            Map<String, Object> net = (Map<String, Object>) parsed.get("net");
+            assertEquals(2L, net.get("network_prediction_options"), "network prediction disabled");
+            Map<String, Object> dnsPref = (Map<String, Object>) parsed.get("dns_prefetching");
+            assertEquals(Boolean.FALSE, dnsPref.get("enabled"), "dns prefetch disabled");
+            Map<String, Object> sb = (Map<String, Object>) parsed.get("safebrowsing");
+            assertEquals(Boolean.FALSE, sb.get("enabled"), "safebrowsing telemetry disabled");
+
+            Map<String, Object> intl = (Map<String, Object>) parsed.get("intl");
+            assertEquals("ja-JP,ja,en-US,en", intl.get("accept_languages"), "intl accept_languages");
+            Map<String, Object> spell = (Map<String, Object>) parsed.get("spellcheck");
+            assertEquals("ja-JP", spell.get("dictionary"), "spellcheck dictionary locked to geo locale");
+            Map<String, Object> translate = (Map<String, Object>) parsed.get("translate");
+            assertEquals(Boolean.FALSE, translate.get("enabled"), "chrome translate prompt disabled");
+
+            Map<String, Object> localState = JsonCodec.parseObject(Files.readString(localStateFile, StandardCharsets.UTF_8));
+            Map<String, Object> osCrypt = (Map<String, Object>) localState.get("os_crypt");
+            assertEquals("KEEP_ME", osCrypt.get("encrypted_key"), "Local State os_crypt preserved");
+            Map<String, Object> doh = (Map<String, Object>) localState.get("dns_over_https");
+            assertEquals("off", doh.get("mode"), "Local State DoH disabled");
+            Map<String, Object> asyncDns = (Map<String, Object>) localState.get("async_dns");
+            assertEquals(Boolean.FALSE, asyncDns.get("enabled"), "Local State async_dns disabled");
+            Map<String, Object> lsIntl = (Map<String, Object>) localState.get("intl");
+            assertEquals("ja-JP", lsIntl.get("app_locale"), "Local State app_locale aligned");
+
+            // Engine-isolated profile directories never collide between Chrome and Brave
+            BrowserController bc = new BrowserController(tempProfile, tempProfile);
+            try {
+                Path chromeDir = bc.resolveProfileDir(9093, "chrome");
+                Path braveDir = bc.resolveProfileDir(9093, "brave");
+                assertTrue(chromeDir.getFileName().toString().equals("port-9093-chrome"), "chrome profile dir slug");
+                assertTrue(braveDir.getFileName().toString().equals("port-9093-brave"), "brave profile dir slug");
+                assertTrue(!chromeDir.equals(braveDir), "engine dirs isolated");
+            } finally {
+                bc.shutdown();
+            }
+
+            // Zero-JS default mode: zero external JS injection
+            ProxyProfile zeroJsProf = new ProxyProfile("p0", "ZeroJS", "HTTP", "1.1.1.1", 8080, "", "", 9093,
+                    "chrome", "", "emulation_only", false, "aabbccdd11223344", "auto");
+            assertEquals(false, BrowserController.needsExternalJsInjection(zeroJsProf, ProxyProfileStore.Settings.defaults()),
+                    "native_engine + fingerprintNoise=false requires ZERO external JS injection");
+
+            String nativeJs = BrowserController.buildCdpBootstrapScript(jpGeo, ProxyProfileStore.Settings.defaults(), zeroJsProf);
+            assertTrue(nativeJs.contains("startsWith('/__proxy/')"), "diagnostic marker scoped strictly to local /__proxy/");
+            assertTrue(!nativeJs.contains("Function.prototype") && !nativeJs.contains("RTCPeerConnection"), "native_engine touches ZERO built-in JS prototypes on external sites");
+
+            // Opt-in Deterministic Seeded Noise mode: balanced safe tier (Canvas + WebGL readPixels + Audio + ClientRects, NO GPU/CPU/RAM lies)
+            ProxyProfile noiseProf = new ProxyProfile("p1", "Seeded", "HTTP", "1.1.1.1", 8080, "", "", 9094,
+                    "chrome", "", "emulation_only", true, "0123456789abcdef", "1440x900");
+            assertEquals(true, BrowserController.needsExternalJsInjection(noiseProf, ProxyProfileStore.Settings.defaults()),
+                    "fingerprintNoise=true enables deterministic noise injection");
+            String noiseJs = BrowserController.buildCdpBootstrapScript(jpGeo, ProxyProfileStore.Settings.defaults(), noiseProf);
+            assertTrue(noiseJs.contains("0123456789abcdef") && noiseJs.contains("getImageData") && noiseJs.contains("readPixels")
+                    && noiseJs.contains("getChannelData") && noiseJs.contains("getBoundingClientRect"),
+                    "seeded noise covers Canvas 2D, WebGL readPixels, AudioContext & ClientRects");
+            assertTrue(!noiseJs.contains("hardwareConcurrency") && !noiseJs.contains("deviceMemory") && !noiseJs.contains("UNMASKED_RENDERER"),
+                    "balanced seeded noise does NOT spoof CPU/RAM/GPU strings");
+
+            ProxyProfileStore.Settings relaySettings = new ProxyProfileStore.Settings(
+                    8888, "relay_filter", true, true, true, true, true, true, false, true, 9222, "localhost;127.0.0.1;::1;<local>");
+            String relayJs = BrowserController.buildCdpBootstrapScript(jpGeo, relaySettings);
+            assertTrue(relayJs.contains("onicecandidate") && relayJs.contains("currentLocalDescription"), "relay_filter scrubs onicecandidate & SDP getters");
+            assertTrue(relayJs.contains("[native code]") && !relayJs.contains("function toString()"), "toString patch uses non-constructible concise method");
+
+            pass("BrowserController prefs + Local State lockdown, engine dirs, Zero-JS & balanced Seeded Noise");
+        } finally {
+            Files.deleteIfExists(localStateFile);
+            Files.deleteIfExists(prefsFile);
+            Files.deleteIfExists(defaultDir);
+            Files.deleteIfExists(tempProfile);
         }
     }
 

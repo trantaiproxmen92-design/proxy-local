@@ -1009,6 +1009,7 @@ html, body {
 .chip-on { color: var(--green); border-color: var(--green-border); background: var(--green-soft); }
 .chip-warn { color: var(--amber); border-color: rgba(245, 158, 11, 0.36); background: var(--amber-soft); }
 .chip-info { color: var(--blue); border-color: rgba(6, 182, 212, 0.32); background: var(--blue-soft); }
+.chip-danger { color: var(--red); border-color: var(--red-border); background: var(--red-soft); }
 
 .m-GET { background: var(--blue-soft); color: var(--blue); }
 .m-POST { background: var(--green-soft); color: var(--green); }
@@ -1291,6 +1292,125 @@ html, body {
 }
 
 .modal-sm { max-width: 440px; }
+.modal-lg { max-width: 760px; }
+.modal-xl { max-width: 1060px; }
+
+/* Screening summary & progress bar */
+.screening-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.screening-progress-wrap {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 200px;
+}
+
+.progress-track {
+  flex: 1;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--primary) 0%, var(--green) 100%);
+  transition: width 0.2s ease;
+}
+
+/* Bulk Scanner results table */
+.scan-controls-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 10px;
+}
+
+.scan-results-wrap {
+  max-height: 320px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--input-bg);
+}
+
+.scan-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.scan-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 10.8px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 7px 9px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+  z-index: 1;
+  white-space: nowrap;
+}
+
+.scan-table tbody td {
+  padding: 6.5px 9px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+
+.scan-table tbody tr:last-child td { border-bottom: none; }
+.scan-table tbody tr.scan-row-pass { background: rgba(16, 185, 129, 0.055); }
+.scan-table tbody tr.scan-row-fail { background: rgba(244, 63, 94, 0.05); }
+
+.gatekeeper-reasons {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--red);
+  font-size: 12.8px;
+}
+
+.standby-preview {
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--green-soft);
+  border: 1px solid var(--green-border);
+  font-size: 12.5px;
+}
+
+.lastscan-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--input-bg);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+
+.form-row-3 { display: grid; grid-template-columns: 1.3fr 1fr 0.8fr; gap: 10px; }
+@media (max-width: 680px) { .form-row-3 { grid-template-columns: 1fr; } }
 
 .modal-header {
   display: flex;

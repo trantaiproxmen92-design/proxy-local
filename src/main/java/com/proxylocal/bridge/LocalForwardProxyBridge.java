@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BiConsumer;
 
 /**
  * Local Forward HTTP/HTTPS Proxy Bridge (default 127.0.0.1:8888).
@@ -51,6 +52,8 @@ public final class LocalForwardProxyBridge {
     private final AtomicLong blockedByKillSwitch = new AtomicLong(0);
     private final AtomicLong bytesInTotal = new AtomicLong(0);
     private final AtomicLong bytesOutTotal = new AtomicLong(0);
+    private final AtomicInteger consecutiveUpstreamFailures = new AtomicInteger(0);
+    private volatile BiConsumer<Integer, String> upstreamFailureListener;
 
     public LocalForwardProxyBridge(int port, TrafficLogHub logHub) throws IOException {
         this.logHub = logHub;
@@ -128,7 +131,16 @@ public final class LocalForwardProxyBridge {
         if (newSettings != null) {
             this.settings = newSettings;
         }
+        this.consecutiveUpstreamFailures.set(0);
         this.active = enabled && profile != null;
+    }
+
+    public void setUpstreamFailureListener(BiConsumer<Integer, String> listener) {
+        this.upstreamFailureListener = listener;
+    }
+
+    public int getConsecutiveUpstreamFailures() {
+        return consecutiveUpstreamFailures.get();
     }
 
     public void updateSettings(ProxyProfileStore.Settings newSettings) {
@@ -154,6 +166,7 @@ public final class LocalForwardProxyBridge {
         m.put("blockedByKillSwitch", blockedByKillSwitch.get());
         m.put("bytesIn", bytesInTotal.get());
         m.put("bytesOut", bytesOutTotal.get());
+        m.put("consecutiveUpstreamFailures", consecutiveUpstreamFailures.get());
         return m;
     }
 
@@ -242,8 +255,17 @@ public final class LocalForwardProxyBridge {
                 UpstreamTunnel.TunnelResult res = UpstreamTunnel.open(
                         profile, hp.host(), hp.port(), CONNECT_TIMEOUT_MS, 0);
                 upstream = res.socket();
+                consecutiveUpstreamFailures.set(0);
             } else {
-                // Proxy is OFF -> pass through DIRECT cleanly
+                if (cfg.strictKillSwitch && !isLoopbackHost(hp.host())) {
+                    blockedByKillSwitch.incrementAndGet();
+                    String errMsg = "[Strict Kill-Switch] Proxy đang tắt — chặn kết nối trực tiếp để chống rò IP gốc";
+                    sendSimpleError(clientOut, 503, "Service Unavailable", errMsg);
+                    recordBridgeLog("CONNECT", authority, "BLOCKED (Strict Kill-Switch)",
+                            "Bridge (STRICT BLOCK)", 503, elapsedMs(startNanos), 0, 0, errMsg);
+                    return;
+                }
+                // Proxy is OFF & Strict Kill-Switch disabled -> pass through DIRECT cleanly
                 upstream = new Socket();
                 upstream.setTcpNoDelay(true);
                 upstream.connect(new InetSocketAddress(hp.host(), hp.port()), CONNECT_TIMEOUT_MS);
@@ -269,6 +291,9 @@ public final class LocalForwardProxyBridge {
         } catch (IOException e) {
             if (proxyActive && cfg.killSwitch) {
                 blockedByKillSwitch.incrementAndGet();
+            }
+            if (proxyActive && profile != null) {
+                onUpstreamConnectFailure(cfg, e.getMessage());
             }
             String errMsg = (proxyActive && cfg.killSwitch ? "[Kill-Switch] " : "") + e.getMessage();
             sendSimpleError(clientOut, 502, "Bad Gateway", errMsg);
@@ -337,8 +362,17 @@ public final class LocalForwardProxyBridge {
                             UpstreamTunnel.buildBasicProxyAuthHeader(profile),
                             acceptLangOverride);
                 }
+                consecutiveUpstreamFailures.set(0);
             } else {
-                // Proxy OFF -> DIRECT
+                if (cfg.strictKillSwitch && !isLoopbackHost(host)) {
+                    blockedByKillSwitch.incrementAndGet();
+                    String errMsg = "[Strict Kill-Switch] Proxy đang tắt — chặn kết nối trực tiếp để chống rò IP gốc";
+                    sendSimpleError(clientOut, 503, "Service Unavailable", errMsg);
+                    recordBridgeLog(method, target, "BLOCKED (Strict Kill-Switch)",
+                            "Bridge (STRICT BLOCK)", 503, elapsedMs(startNanos), 0, 0, errMsg);
+                    return;
+                }
+                // Proxy OFF & Strict Kill-Switch disabled -> DIRECT
                 upstream = new Socket();
                 upstream.setTcpNoDelay(true);
                 upstream.connect(new InetSocketAddress(host, port), CONNECT_TIMEOUT_MS);
@@ -369,6 +403,9 @@ public final class LocalForwardProxyBridge {
             if (proxyActive && cfg.killSwitch) {
                 blockedByKillSwitch.incrementAndGet();
             }
+            if (proxyActive && profile != null) {
+                onUpstreamConnectFailure(cfg, e.getMessage());
+            }
             String errMsg = (proxyActive && cfg.killSwitch ? "[Kill-Switch] " : "") + e.getMessage();
             sendSimpleError(clientOut, 502, "Bad Gateway", errMsg);
             recordBridgeLog(method, target,
@@ -376,6 +413,19 @@ public final class LocalForwardProxyBridge {
                     routeLabel, 502, elapsedMs(startNanos), 0, 0, errMsg);
         } finally {
             UpstreamTunnel.closeQuietly(upstream);
+        }
+    }
+
+    private void onUpstreamConnectFailure(ProxyProfileStore.Settings cfg, String errMsg) {
+        int fails = consecutiveUpstreamFailures.incrementAndGet();
+        BiConsumer<Integer, String> listener = this.upstreamFailureListener;
+        if (listener != null && cfg != null && cfg.autoFailoverOnRuntime && fails >= cfg.failoverFailureThreshold) {
+            executor.submit(() -> {
+                try {
+                    listener.accept(fails, errMsg == null ? "Upstream connection failed" : errMsg);
+                } catch (Exception ignored) {
+                }
+            });
         }
     }
 
@@ -559,6 +609,15 @@ public final class LocalForwardProxyBridge {
             }
         }
         return new HostPort(s, defaultPort);
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if (host == null || host.isBlank()) return false;
+        String h = host.trim().toLowerCase(Locale.ROOT);
+        if (h.startsWith("[") && h.endsWith("]")) {
+            h = h.substring(1, h.length() - 1);
+        }
+        return "localhost".equals(h) || "127.0.0.1".equals(h) || "::1".equals(h) || h.startsWith("127.");
     }
 
     private static long elapsedMs(long startNanos) {

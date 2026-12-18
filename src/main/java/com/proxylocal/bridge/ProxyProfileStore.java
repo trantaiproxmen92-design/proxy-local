@@ -23,8 +23,9 @@ public final class ProxyProfileStore {
 
     public static final class Settings {
         public final int bridgePort;
-        public final String webrtcMode; // "hard_block" or "relay_filter"
+        public final String webrtcMode; // "native_engine", "hard_block", or "relay_filter"
         public final boolean killSwitch;
+        public final boolean strictKillSwitch;
         public final boolean autoReloadTab;
         public final boolean spoofTimezone;
         public final boolean spoofLanguage;
@@ -33,6 +34,11 @@ public final class ProxyProfileStore {
         public final boolean autoLaunchBrowser;
         public final int cdpPort;
         public final String systemProxyBypass;
+        public final String gatekeeperMode;          // "off", "region_clean", "strict_residential"
+        public final String allowedCountries;        // e.g. "US,CA" or "" (any non-VN)
+        public final int maxScanLatencyMs;           // default 3500 (0 = unlimited)
+        public final boolean autoFailoverOnRuntime;  // default false (opt-in for account safety)
+        public final int failoverFailureThreshold;   // consecutive failures before runtime failover (2..10, default 3)
 
         public Settings(
                 int bridgePort,
@@ -47,9 +53,59 @@ public final class ProxyProfileStore {
                 int cdpPort,
                 String systemProxyBypass
         ) {
+            this(bridgePort, webrtcMode, killSwitch, true, autoReloadTab, spoofTimezone, spoofLanguage,
+                    spoofGeolocation, syncSystemProxy, autoLaunchBrowser, cdpPort, systemProxyBypass);
+        }
+
+        public Settings(
+                int bridgePort,
+                String webrtcMode,
+                boolean killSwitch,
+                boolean strictKillSwitch,
+                boolean autoReloadTab,
+                boolean spoofTimezone,
+                boolean spoofLanguage,
+                boolean spoofGeolocation,
+                boolean syncSystemProxy,
+                boolean autoLaunchBrowser,
+                int cdpPort,
+                String systemProxyBypass
+        ) {
+            this(bridgePort, webrtcMode, killSwitch, strictKillSwitch, autoReloadTab, spoofTimezone, spoofLanguage,
+                    spoofGeolocation, syncSystemProxy, autoLaunchBrowser, cdpPort, systemProxyBypass,
+                    ProxyGatekeeper.MODE_REGION_CLEAN, ProxyGatekeeper.DEFAULT_ALLOWED_COUNTRIES,
+                    ProxyGatekeeper.DEFAULT_MAX_LATENCY_MS, false, 3);
+        }
+
+        public Settings(
+                int bridgePort,
+                String webrtcMode,
+                boolean killSwitch,
+                boolean strictKillSwitch,
+                boolean autoReloadTab,
+                boolean spoofTimezone,
+                boolean spoofLanguage,
+                boolean spoofGeolocation,
+                boolean syncSystemProxy,
+                boolean autoLaunchBrowser,
+                int cdpPort,
+                String systemProxyBypass,
+                String gatekeeperMode,
+                String allowedCountries,
+                int maxScanLatencyMs,
+                boolean autoFailoverOnRuntime,
+                int failoverFailureThreshold
+        ) {
             this.bridgePort = (bridgePort > 0 && bridgePort <= 65535) ? bridgePort : 8888;
-            this.webrtcMode = "relay_filter".equalsIgnoreCase(webrtcMode) ? "relay_filter" : "hard_block";
+            if ("relay_filter".equalsIgnoreCase(webrtcMode)) {
+                this.webrtcMode = "relay_filter";
+            } else if ("hard_block".equalsIgnoreCase(webrtcMode)) {
+                this.webrtcMode = "hard_block";
+            } else {
+                this.webrtcMode = "native_engine";
+            }
             this.killSwitch = killSwitch;
+            this.strictKillSwitch = strictKillSwitch;
             this.autoReloadTab = autoReloadTab;
             this.spoofTimezone = spoofTimezone;
             this.spoofLanguage = spoofLanguage;
@@ -58,12 +114,19 @@ public final class ProxyProfileStore {
             this.autoLaunchBrowser = autoLaunchBrowser;
             this.cdpPort = (cdpPort > 0 && cdpPort <= 65535) ? cdpPort : 9222;
             this.systemProxyBypass = SystemProxyManager.normalizeBypass(systemProxyBypass);
+            this.gatekeeperMode = ProxyGatekeeper.normalizeMode(gatekeeperMode);
+            this.allowedCountries = ProxyGatekeeper.normalizeAllowedCountries(allowedCountries);
+            this.maxScanLatencyMs = maxScanLatencyMs <= 0 ? 0 : Math.min(30_000, Math.max(300, maxScanLatencyMs));
+            this.autoFailoverOnRuntime = autoFailoverOnRuntime;
+            this.failoverFailureThreshold = Math.min(10, Math.max(2, failoverFailureThreshold));
         }
 
         public static Settings defaults() {
             return new Settings(
-                    8888, "hard_block", true, true, true, true, true,
-                    false, true, 9222, "localhost;127.0.0.1;::1;<local>"
+                    8888, "native_engine", true, true, true, true, true, true,
+                    false, true, 9222, "localhost;127.0.0.1;::1;<local>",
+                    ProxyGatekeeper.MODE_REGION_CLEAN, ProxyGatekeeper.DEFAULT_ALLOWED_COUNTRIES,
+                    ProxyGatekeeper.DEFAULT_MAX_LATENCY_MS, false, 3
             );
         }
 
@@ -72,6 +135,7 @@ public final class ProxyProfileStore {
             map.put("bridgePort", bridgePort);
             map.put("webrtcMode", webrtcMode);
             map.put("killSwitch", killSwitch);
+            map.put("strictKillSwitch", strictKillSwitch);
             map.put("autoReloadTab", autoReloadTab);
             map.put("spoofTimezone", spoofTimezone);
             map.put("spoofLanguage", spoofLanguage);
@@ -80,15 +144,24 @@ public final class ProxyProfileStore {
             map.put("autoLaunchBrowser", autoLaunchBrowser);
             map.put("cdpPort", cdpPort);
             map.put("systemProxyBypass", systemProxyBypass);
+            map.put("gatekeeperMode", gatekeeperMode);
+            map.put("allowedCountries", allowedCountries);
+            map.put("maxScanLatencyMs", maxScanLatencyMs);
+            map.put("autoFailoverOnRuntime", autoFailoverOnRuntime);
+            map.put("failoverFailureThreshold", failoverFailureThreshold);
             return map;
         }
 
         public static Settings fromMap(Map<String, Object> map) {
             if (map == null) return defaults();
+            String allowedRaw = map.containsKey("allowedCountries")
+                    ? JsonCodec.asString(map, "allowedCountries", "")
+                    : ProxyGatekeeper.DEFAULT_ALLOWED_COUNTRIES;
             return new Settings(
                     JsonCodec.asInt(map, "bridgePort", 8888),
-                    JsonCodec.asString(map, "webrtcMode", "hard_block"),
+                    JsonCodec.asString(map, "webrtcMode", "native_engine"),
                     JsonCodec.asBoolean(map, "killSwitch", true),
+                    JsonCodec.asBoolean(map, "strictKillSwitch", true),
                     JsonCodec.asBoolean(map, "autoReloadTab", true),
                     JsonCodec.asBoolean(map, "spoofTimezone", true),
                     JsonCodec.asBoolean(map, "spoofLanguage", true),
@@ -96,7 +169,12 @@ public final class ProxyProfileStore {
                     JsonCodec.asBoolean(map, "syncSystemProxy", false),
                     JsonCodec.asBoolean(map, "autoLaunchBrowser", true),
                     JsonCodec.asInt(map, "cdpPort", 9222),
-                    JsonCodec.asString(map, "systemProxyBypass", "localhost;127.0.0.1;::1;<local>")
+                    JsonCodec.asString(map, "systemProxyBypass", "localhost;127.0.0.1;::1;<local>"),
+                    JsonCodec.asString(map, "gatekeeperMode", ProxyGatekeeper.MODE_REGION_CLEAN),
+                    allowedRaw,
+                    JsonCodec.asInt(map, "maxScanLatencyMs", ProxyGatekeeper.DEFAULT_MAX_LATENCY_MS),
+                    JsonCodec.asBoolean(map, "autoFailoverOnRuntime", false),
+                    JsonCodec.asInt(map, "failoverFailureThreshold", 3)
             );
         }
     }
@@ -208,6 +286,9 @@ public final class ProxyProfileStore {
                 }
             }
             ProxyProfile toSave = profile;
+            if (idx >= 0 && toSave.getLastScan() == null && next.get(idx).sameEndpoint(toSave)) {
+                toSave = toSave.withLastScan(next.get(idx).getLastScan());
+            }
             if (toSave.getLocalPort() == 0) {
                 int assigned = idx >= 0 && next.get(idx).getLocalPort() > 0
                         ? next.get(idx).getLocalPort()
@@ -222,6 +303,92 @@ public final class ProxyProfileStore {
             profiles = Collections.unmodifiableList(next);
             saveUnlocked();
             return toSave;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    public ProxyProfile updateProfileScanSnapshot(String profileId, ProxyScanSnapshot snapshot) throws IOException {
+        if (profileId == null || profileId.isBlank() || snapshot == null) return null;
+        lock.writeLock().lock();
+        try {
+            List<ProxyProfile> next = new ArrayList<>(profiles);
+            for (int i = 0; i < next.size(); i++) {
+                if (next.get(i).getId().equals(profileId)) {
+                    ProxyProfile updated = next.get(i).withLastScan(snapshot);
+                    next.set(i, updated);
+                    profiles = Collections.unmodifiableList(next);
+                    saveUnlocked();
+                    return updated;
+                }
+            }
+            return null;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    public Map<String, Object> bulkAddScannedProfiles(List<ProxyProfile> items, int startPort) throws IOException {
+        lock.writeLock().lock();
+        try {
+            List<ProxyProfile> next = new ArrayList<>(profiles);
+            List<Map<String, Object>> added = new ArrayList<>();
+            java.util.Set<Integer> usedPorts = new java.util.HashSet<>();
+            for (ProxyProfile p : next) {
+                if (p.getLocalPort() >= 1024) usedPorts.add(p.getLocalPort());
+            }
+            int candidatePort = (startPort >= 1024 && startPort <= 65535)
+                    ? startPort
+                    : suggestNextLocalPortUnlocked(next);
+
+            for (ProxyProfile raw : items) {
+                if (raw == null) continue;
+                while (usedPorts.contains(candidatePort) && candidatePort < 65535) {
+                    candidatePort++;
+                }
+                ProxyProfile assigned = raw.withLocalPort(candidatePort);
+                usedPorts.add(candidatePort);
+                candidatePort++;
+                next.add(assigned);
+                added.add(assigned.toMap());
+            }
+            if (!added.isEmpty()) {
+                profiles = Collections.unmodifiableList(next);
+                saveUnlocked();
+            }
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("addedCount", added.size());
+            result.put("errorCount", 0);
+            result.put("added", added);
+            result.put("errors", List.of());
+            return result;
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    public List<String> deleteProfilesByIds(java.util.Collection<String> ids) throws IOException {
+        if (ids == null || ids.isEmpty()) return List.of();
+        java.util.Set<String> idSet = new java.util.HashSet<>(ids);
+        lock.writeLock().lock();
+        try {
+            List<ProxyProfile> next = new ArrayList<>(profiles.size());
+            List<String> removed = new ArrayList<>();
+            for (ProxyProfile p : profiles) {
+                if (idSet.contains(p.getId())) {
+                    removed.add(p.getId());
+                } else {
+                    next.add(p);
+                }
+            }
+            if (!removed.isEmpty()) {
+                profiles = Collections.unmodifiableList(next);
+                if (idSet.contains(lastSelectedProfileId)) {
+                    lastSelectedProfileId = next.isEmpty() ? "" : next.get(0).getId();
+                }
+                saveUnlocked();
+            }
+            return removed;
         } finally {
             lock.writeLock().unlock();
         }
